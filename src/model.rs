@@ -279,6 +279,71 @@ pub struct Review {
     pub lamp_improvements: usize,
 }
 
+/// Improvements made by one dated record, compared with the best before it.
+pub struct DailyUpdate<'a> {
+    pub play: &'a Play,
+    pub score: Option<(f64, f64)>,
+    pub lamp: Option<(&'a Lamp, &'a Lamp)>,
+    pub misses: Option<(i64, i64)>,
+}
+
+/// Compare records in chronological order, including earlier plays on the same day.
+/// Snapshot records do not represent dated plays and cannot establish a prior best.
+pub fn daily_updates<'a>(data: &[&'a Play], date: NaiveDate) -> Vec<DailyUpdate<'a>> {
+    #[derive(Default)]
+    struct Best<'a> {
+        score: Option<f64>,
+        lamp: Option<&'a Lamp>,
+        misses: Option<i64>,
+    }
+
+    let mut records = data
+        .iter()
+        .copied()
+        .filter_map(|play| {
+            let at = play.at?;
+            let day = japan_time(at)?.date_naive();
+            (day <= date && play.kind != Kind::Snapshot).then_some((at, day, play))
+        })
+        .collect::<Vec<_>>();
+    // Stable sorting preserves the source order for records with identical timestamps.
+    records.sort_by_key(|(at, _, _)| *at);
+    let mut bests = BTreeMap::<_, Best<'a>>::new();
+    let mut updates = Vec::new();
+    for (_, day, play) in records {
+        let best = bests
+            .entry((play.source, play.chart.as_str(), play.variant.as_str()))
+            .or_default();
+        let score = play.metric().filter(|value| value.is_finite());
+        let lamp = play.lamp.as_ref();
+        let misses = play.misses.filter(|value| *value >= 0);
+        let score_update = best.score.zip(score).filter(|(old, new)| new > old);
+        let lamp_update = best.lamp.zip(lamp).filter(|(old, new)| new.rank > old.rank);
+        let miss_update = best.misses.zip(misses).filter(|(old, new)| new < old);
+        if day == date && (score_update.is_some() || lamp_update.is_some() || miss_update.is_some())
+        {
+            updates.push(DailyUpdate {
+                play,
+                score: score_update,
+                lamp: lamp_update,
+                misses: miss_update,
+            });
+        }
+        if let Some(value) = score {
+            best.score = Some(best.score.map_or(value, |old| old.max(value)));
+        }
+        if let Some(value) = lamp {
+            if best.lamp.is_none_or(|old| value.rank > old.rank) {
+                best.lamp = Some(value);
+            }
+        }
+        if let Some(value) = misses {
+            best.misses = Some(best.misses.map_or(value, |old| old.min(value)));
+        }
+    }
+    updates
+}
+
 pub fn summarize(data: &[&Play], date: NaiveDate) -> Review {
     let mut prior = BTreeMap::<_, (Option<f64>, Option<i32>)>::new();
     let mut current = BTreeMap::<_, (Option<f64>, Option<i32>)>::new();
@@ -335,6 +400,55 @@ pub fn summarize(data: &[&Play], date: NaiveDate) -> Review {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn daily_updates_compare_each_play_to_earlier_records() {
+        let make_play = |at: i64, score, misses, rank, kind| Play {
+            source: Source::Bmz,
+            id: at.to_string(),
+            chart: "chart".into(),
+            title: "Chart".into(),
+            artist: String::new(),
+            mode: String::new(),
+            level: String::new(),
+            variant: String::new(),
+            options: String::new(),
+            misses: Some(misses),
+            total_notes: None,
+            bmz_rule: None,
+            bmz_input: None,
+            at: Some(at),
+            score: Some(score),
+            max_score: Some(100),
+            accuracy: None,
+            lamp: Some(Lamp {
+                rank,
+                name: rank.to_string(),
+            }),
+            kind,
+        };
+        let midnight = 15 * 3600;
+        let data = [
+            make_play(midnight + 2, 80, 8, 2, Kind::Attempt),
+            make_play(midnight - 1, 50, 20, 1, Kind::Attempt),
+            make_play(midnight + 1, 70, 10, 2, Kind::Attempt),
+            make_play(midnight, 100, 0, 9, Kind::Snapshot),
+        ];
+        let updates = daily_updates(
+            &data.iter().collect::<Vec<_>>(),
+            NaiveDate::from_ymd_opt(1970, 1, 2).unwrap(),
+        );
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0].score, Some((50.0, 70.0)));
+        assert_eq!(updates[0].misses, Some((20, 10)));
+        assert_eq!(
+            updates[0].lamp.map(|(old, new)| (old.rank, new.rank)),
+            Some((1, 2))
+        );
+        assert_eq!(updates[1].score, Some((70.0, 80.0)));
+        assert_eq!(updates[1].misses, Some((10, 8)));
+        assert!(updates[1].lamp.is_none());
+    }
 
     #[test]
     fn jst_review_counts_one_chart_across_variants() {

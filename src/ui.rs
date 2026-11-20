@@ -1,8 +1,8 @@
 use crate::{
     i18n::Language,
     model::{
-        japan_time, summarize, today, BmzInput, BmzRule, Chart, Config, Kind, Play, Source,
-        StatsGame,
+        daily_updates, japan_time, summarize, today, BmzInput, BmzRule, Chart, Config, DailyUpdate,
+        Kind, Play, Source, StatsGame,
     },
     startup,
     stats::{self, BmzFilter, Filter},
@@ -91,6 +91,7 @@ struct Dashboard {
     page: usize,
     level_page: usize,
     chart_page: usize,
+    review_updates: bool,
     config: Config,
     saved: Config,
     commands: Sender<Command>,
@@ -140,6 +141,7 @@ impl Dashboard {
             page: 0,
             level_page: 0,
             chart_page: 0,
+            review_updates: false,
             saved: config.clone(),
             config,
             commands,
@@ -382,6 +384,7 @@ impl Dashboard {
             .filter(|play| self.filter.matches(play.source))
             .collect::<Vec<_>>();
         let summary = summarize(&eligible, self.date);
+        let updates = daily_updates(&eligible, self.date);
         let day = |play: &Play| play.at.and_then(japan_time).map(|time| time.date_naive());
         let rows = eligible
             .iter()
@@ -452,7 +455,7 @@ impl Dashboard {
                 })),
             );
         }
-        column()
+        let mut body = column()
             .gap_5()
             .child(controls)
             .child(self.filters(false, cx))
@@ -482,7 +485,47 @@ impl Dashboard {
                     }),
                 ),
             )
-            .child(self.play_list(&rows, false, cx))
+            .child(
+                row()
+                    .gap_2()
+                    .children([false, true].into_iter().map(|grouped| {
+                        button(
+                            "review-view",
+                            usize::from(grouped),
+                            self.t(if grouped { "更新別" } else { "プレー順" }),
+                            self.review_updates == grouped,
+                        )
+                        .on_click(cx.listener(move |state, _, _, cx| {
+                            state.review_updates = grouped;
+                            state.page = 0;
+                            cx.notify();
+                        }))
+                    })),
+            );
+        if self.review_updates {
+            for (label, kind) in [("スコア更新", 0), ("クリア更新", 1), ("ミス数更新", 2)]
+            {
+                let selected = updates
+                    .iter()
+                    .filter(|update| match kind {
+                        0 => update.score.is_some(),
+                        1 => update.lamp.is_some(),
+                        _ => update.misses.is_some(),
+                    })
+                    .map(|update| update.play)
+                    .collect::<Vec<_>>();
+                body = body
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(self.t(label)),
+                    )
+                    .child(self.play_list(&selected, false, Some(&updates), cx));
+            }
+        } else {
+            body = body.child(self.play_list(&rows, false, Some(&updates), cx));
+        }
+        body
     }
 
     fn history(&self, cx: &mut Context<Self>) -> Div {
@@ -519,10 +562,16 @@ impl Dashboard {
                             .format("{count} 件", &[("count", &rows.len().to_string())]),
                     )),
             )
-            .child(self.play_list(&rows, true, cx))
+            .child(self.play_list(&rows, true, None, cx))
     }
 
-    fn play_list(&self, plays: &[&Play], dates: bool, cx: &mut Context<Self>) -> Div {
+    fn play_list(
+        &self,
+        plays: &[&Play],
+        dates: bool,
+        updates: Option<&[DailyUpdate<'_>]>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         if plays.is_empty() {
             return panel().p_5().child(muted(self.t(if self.loading {
                 "ゲームの記録を読み込んでいます。"
@@ -532,7 +581,12 @@ impl Dashboard {
         }
         let pages = plays.len().div_ceil(PAGE_SIZE);
         let page = self.page.min(pages - 1);
-        let visible = &plays[page * PAGE_SIZE..((page + 1) * PAGE_SIZE).min(plays.len())];
+        let grouped = !dates && self.review_updates && updates.is_some();
+        let visible = if grouped {
+            plays
+        } else {
+            &plays[page * PAGE_SIZE..((page + 1) * PAGE_SIZE).min(plays.len())]
+        };
         let mut selected_tables = self
             .config
             .history_tables
@@ -545,7 +599,9 @@ impl Dashboard {
         let levels = history_levels(visible, &self.data.charts, &selected_tables);
         column()
             .gap_3()
-            .child(pagination(page, pages, false, self.config.language, cx))
+            .when(!grouped, |body| {
+                body.child(pagination(page, pages, false, self.config.language, cx))
+            })
             .child(
                 panel()
                     .child(
@@ -555,7 +611,11 @@ impl Dashboard {
                             .gap_3()
                             .border_b_1()
                             .border_color(rgb(LINE))
-                            .child(div().w(px(HISTORY_DATE_WIDTH)).flex_shrink_0())
+                            .child(
+                                div()
+                                    .w(px(if dates { HISTORY_DATE_WIDTH } else { 47. }))
+                                    .flex_shrink_0(),
+                            )
                             .child(
                                 muted(self.t("難易度表"))
                                     .w(px(HISTORY_LEVEL_WIDTH))
@@ -626,6 +686,38 @@ impl Dashboard {
                                 "オプション  {options}",
                                 &[("options", lang.text(options))],
                             )));
+                        if let Some(update) = updates.and_then(|items| {
+                            items.iter().find(|item| std::ptr::eq(item.play, *play))
+                        }) {
+                            let mut changes = Vec::new();
+                            if let Some((old, new)) = update.score {
+                                let format_score = |value: f64| {
+                                    if matches!(play.source, Source::Ksm | Source::Osu) {
+                                        format!("{value:.0}")
+                                    } else {
+                                        format!("{value:.2}%")
+                                    }
+                                };
+                                changes.push(format!(
+                                    "{}  {} → {}",
+                                    self.t("スコア更新"),
+                                    format_score(old),
+                                    format_score(new)
+                                ));
+                            }
+                            if let Some((old, new)) = update.lamp {
+                                changes.push(format!(
+                                    "{}  {} → {}",
+                                    self.t("クリア更新"),
+                                    lang.text(&old.name),
+                                    lang.text(&new.name)
+                                ));
+                            }
+                            if let Some((old, new)) = update.misses {
+                                changes.push(format!("{}  {old} → {new}", self.t("ミス数更新")));
+                            }
+                            details = details.children(changes.into_iter().map(muted));
+                        }
                         row()
                             .px_4()
                             .py_3()
