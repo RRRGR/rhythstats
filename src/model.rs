@@ -192,6 +192,8 @@ pub struct Config {
     pub djmax_screenshots: PathBuf,
     pub djmax_capture: bool,
     pub rizu: PathBuf,
+    #[serde(default)]
+    pub history_table: String,
 }
 
 impl Default for Config {
@@ -222,6 +224,7 @@ impl Default for Config {
             djmax_screenshots: screenshots,
             djmax_capture: true,
             rizu: r"D:\Games\soundsphere".into(),
+            history_table: String::new(),
         }
     }
 }

@@ -491,33 +491,27 @@ impl Dashboard {
         let pages = plays.len().div_ceil(PAGE_SIZE);
         let page = self.page.min(pages - 1);
         let visible = &plays[page * PAGE_SIZE..((page + 1) * PAGE_SIZE).min(plays.len())];
-        let levels = if dates {
-            history_levels(visible, &self.data.charts)
-        } else {
-            HashMap::new()
-        };
+        let levels = history_levels(visible, &self.data.charts, &self.config.history_table);
         column()
             .gap_3()
             .child(pagination(page, pages, false, self.config.language, cx))
             .child(
                 panel()
-                    .when(dates, |panel| {
-                        panel.child(
-                            row()
-                                .px_4()
-                                .py_2()
-                                .gap_3()
-                                .border_b_1()
-                                .border_color(rgb(LINE))
-                                .child(div().w(px(HISTORY_DATE_WIDTH)).flex_shrink_0())
-                                .child(
-                                    muted(self.t("難易度表"))
-                                        .w(px(HISTORY_LEVEL_WIDTH))
-                                        .flex_shrink_0(),
-                                )
-                                .child(muted(self.t("曲名")).flex_1()),
-                        )
-                    })
+                    .child(
+                        row()
+                            .px_4()
+                            .py_2()
+                            .gap_3()
+                            .border_b_1()
+                            .border_color(rgb(LINE))
+                            .child(div().w(px(HISTORY_DATE_WIDTH)).flex_shrink_0())
+                            .child(
+                                muted(self.t("難易度表"))
+                                    .w(px(HISTORY_LEVEL_WIDTH))
+                                    .flex_shrink_0(),
+                            )
+                            .child(muted(self.t("曲名")).flex_1()),
+                    )
                     .children(visible.iter().map(|play| {
                         let at = play.at.and_then(japan_time).map_or_else(
                             || "—".to_owned(),
@@ -551,7 +545,7 @@ impl Dashboard {
                             } else {
                                 ""
                             },
-                            if dates { "" } else { lang.text(&play.level) },
+                            "",
                             if dates && play.kind == Kind::Attempt {
                                 ""
                             } else {
@@ -569,19 +563,18 @@ impl Dashboard {
                             .flex_1()
                             .child(div().truncate().child(play.title.clone()))
                             .child(muted(metadata).truncate());
-                        if dates {
-                            let options = if !play.options.is_empty() {
-                                &play.options
-                            } else if play.source != Source::Djmax && !play.variant.is_empty() {
-                                &play.variant
-                            } else {
-                                self.t("不明")
-                            };
-                            details = details.child(muted(lang.format(
+                        let options = if !play.options.is_empty() {
+                            &play.options
+                        } else if play.source != Source::Djmax && !play.variant.is_empty() {
+                            &play.variant
+                        } else {
+                            self.t("不明")
+                        };
+                        details =
+                            details.child(muted(lang.format(
                                 "オプション  {options}",
                                 &[("options", lang.text(options))],
                             )));
-                        }
                         row()
                             .px_4()
                             .py_3()
@@ -593,7 +586,7 @@ impl Dashboard {
                                     .w(px(if dates { HISTORY_DATE_WIDTH } else { 47. }))
                                     .flex_shrink_0(),
                             )
-                            .when(dates, |item| {
+                            .child({
                                 let table_levels =
                                     levels.get(&history_key(play.source, &play.chart));
                                 let mut difficulty = row()
@@ -607,7 +600,7 @@ impl Dashboard {
                                 } else {
                                     difficulty.child(muted("—"))
                                 };
-                                item.child(difficulty)
+                                difficulty
                             })
                             .child(details)
                             .child(div().w(px(90.)).flex_shrink_0().text_right().child(metric))
@@ -953,6 +946,16 @@ impl Dashboard {
 
     fn settings(&self, cx: &mut Context<Self>) -> Div {
         let active_language = self.config.language;
+        let mut history_tables = self
+            .data
+            .charts
+            .iter()
+            .filter(|chart| !chart.table.is_empty() && chart.table != "BMS Search")
+            .map(|chart| chart.table.clone())
+            .collect::<BTreeSet<_>>();
+        if !self.config.history_table.is_empty() {
+            history_tables.insert(self.config.history_table.clone());
+        }
         let mut body = column().gap_4().child(
             panel()
                 .p_4()
@@ -1013,6 +1016,37 @@ impl Dashboard {
                             cx.notify();
                         })),
                     ),
+                )
+                .child(
+                    column()
+                        .gap_2()
+                        .child(muted(self.t("履歴に表示する難易度表")))
+                        .child(
+                            row().flex_wrap().gap_2().children(
+                                std::iter::once(String::new())
+                                    .chain(history_tables)
+                                    .enumerate()
+                                    .map(|(index, table)| {
+                                        let label = if table.is_empty() {
+                                            self.t("すべての難易度表").to_owned()
+                                        } else {
+                                            table.clone()
+                                        };
+                                        button(
+                                            "history-table",
+                                            index,
+                                            label,
+                                            table == self.config.history_table,
+                                        )
+                                        .on_click(
+                                            cx.listener(move |state, _, _, cx| {
+                                                state.config.history_table.clone_from(&table);
+                                                cx.notify();
+                                            }),
+                                        )
+                                    }),
+                            ),
+                        ),
                 ),
         );
         if self.config != self.saved {
@@ -1216,16 +1250,18 @@ fn history_key(source: Source, chart: &str) -> (Source, &str) {
 fn history_levels<'a>(
     visible: &[&'a Play],
     charts: &'a [Chart],
+    selected_table: &str,
 ) -> HashMap<(Source, &'a str), BTreeSet<String>> {
     let wanted = visible
         .iter()
         .map(|play| history_key(play.source, &play.chart))
         .collect::<HashSet<_>>();
     let mut result = HashMap::<_, BTreeSet<_>>::new();
-    for chart in charts
-        .iter()
-        .filter(|chart| !chart.table.is_empty() && chart.table != "BMS Search")
-    {
+    for chart in charts.iter().filter(|chart| {
+        !chart.table.is_empty()
+            && chart.table != "BMS Search"
+            && (selected_table.is_empty() || chart.table == selected_table)
+    }) {
         let key = history_key(chart.source, &chart.id);
         let level = chart.level.trim();
         if !wanted.contains(&key) || level.is_empty() {
