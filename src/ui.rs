@@ -1,6 +1,9 @@
 use crate::{
     i18n::Language,
-    model::{japan_time, summarize, today, BmzInput, BmzRule, Chart, Config, Kind, Play, Source},
+    model::{
+        japan_time, summarize, today, BmzInput, BmzRule, Chart, Config, Kind, Play, Source,
+        StatsGame,
+    },
     startup,
     stats::{self, BmzFilter, Filter},
     worker::{self, Command, Data},
@@ -101,6 +104,14 @@ struct Dashboard {
 impl Dashboard {
     fn new(window: &Window, cx: &mut Context<Self>) -> Self {
         let config = worker::load_config();
+        let stats_filter = match config.stats_game {
+            StatsGame::Bms => Filter::Bms,
+            StatsGame::Game(source) => Filter::Game(source),
+        };
+        let bmz_stats = BmzFilter {
+            rule: config.stats_bmz_rule,
+            input: config.stats_bmz_input,
+        };
         let (commands, updates) = worker::start(config.clone());
         cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor()
@@ -118,12 +129,12 @@ impl Dashboard {
             tab: Tab::Review,
             date: today(),
             filter: Filter::All,
-            stats_filter: Filter::Bms,
-            bmz_stats: BmzFilter::default(),
+            stats_filter,
+            bmz_stats,
             bmz_history: BmzFilter::default(),
-            table: String::new(),
+            table: config.stats_table.clone(),
             choosing_table: false,
-            mode: String::new(),
+            mode: config.stats_mode.clone(),
             expanded: None,
             only_attempts: false,
             page: 0,
@@ -260,9 +271,19 @@ impl Dashboard {
                                             String::new()
                                         };
                                         state.mode.clear();
+                                        state.config.stats_game = match filter {
+                                            Filter::Bms => StatsGame::Bms,
+                                            Filter::Game(source) => StatsGame::Game(source),
+                                            Filter::All => {
+                                                unreachable!("statistics has no all filter")
+                                            }
+                                        };
+                                        state.config.stats_table.clone_from(&state.table);
+                                        state.config.stats_mode.clear();
                                         state.choosing_table = false;
                                         state.expanded = None;
                                         state.level_page = 0;
+                                        state.persist_preferences();
                                     }
                                 } else {
                                     state.filter = filter;
@@ -324,12 +345,33 @@ impl Dashboard {
     fn set_bmz_filter(&mut self, statistics: bool, selection: BmzFilter) {
         if statistics {
             self.bmz_stats = selection;
+            self.config.stats_bmz_rule = selection.rule;
+            self.config.stats_bmz_input = selection.input;
             self.expanded = None;
             self.level_page = 0;
+            self.persist_preferences();
         } else {
             self.bmz_history = selection;
             self.page = 0;
         }
+    }
+
+    fn persist_preferences(&mut self) {
+        let mut persisted = self.saved.clone();
+        persisted.stats_game = self.config.stats_game;
+        persisted.stats_table.clone_from(&self.config.stats_table);
+        persisted.stats_mode.clone_from(&self.config.stats_mode);
+        persisted.stats_bmz_rule = self.config.stats_bmz_rule;
+        persisted.stats_bmz_input = self.config.stats_bmz_input;
+        persisted
+            .history_table
+            .clone_from(&self.config.history_table);
+        persisted
+            .history_tables
+            .clone_from(&self.config.history_tables);
+        let _ = self
+            .commands
+            .send(Command::SavePreferences(Box::new(persisted)));
     }
 
     fn review(&self, cx: &mut Context<Self>) -> Div {
@@ -491,7 +533,16 @@ impl Dashboard {
         let pages = plays.len().div_ceil(PAGE_SIZE);
         let page = self.page.min(pages - 1);
         let visible = &plays[page * PAGE_SIZE..((page + 1) * PAGE_SIZE).min(plays.len())];
-        let levels = history_levels(visible, &self.data.charts, &self.config.history_table);
+        let mut selected_tables = self
+            .config
+            .history_tables
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        if selected_tables.is_empty() && !self.config.history_table.is_empty() {
+            selected_tables.insert(self.config.history_table.clone());
+        }
+        let levels = history_levels(visible, &self.data.charts, &selected_tables);
         column()
             .gap_3()
             .child(pagination(page, pages, false, self.config.language, cx))
@@ -704,9 +755,11 @@ impl Dashboard {
                             button("table", index, label, name == table).on_click(cx.listener(
                                 move |state, _, _, cx| {
                                     state.table.clone_from(&value);
+                                    state.config.stats_table.clone_from(&value);
                                     state.choosing_table = false;
                                     state.expanded = None;
                                     state.level_page = 0;
+                                    state.persist_preferences();
                                     cx.notify();
                                 },
                             ))
@@ -730,8 +783,10 @@ impl Dashboard {
                             button("mode", index, label, name == mode).on_click(cx.listener(
                                 move |state, _, _, cx| {
                                     state.mode.clone_from(&value);
+                                    state.config.stats_mode.clone_from(&value);
                                     state.expanded = None;
                                     state.level_page = 0;
+                                    state.persist_preferences();
                                     cx.notify();
                                 },
                             ))
@@ -946,7 +1001,7 @@ impl Dashboard {
 
     fn settings(&self, cx: &mut Context<Self>) -> Div {
         let active_language = self.config.language;
-        let mut history_tables = self
+        let mut table_choices = self
             .data
             .charts
             .iter()
@@ -954,7 +1009,21 @@ impl Dashboard {
             .map(|chart| chart.table.clone())
             .collect::<BTreeSet<_>>();
         if !self.config.history_table.is_empty() {
-            history_tables.insert(self.config.history_table.clone());
+            table_choices.insert(self.config.history_table.clone());
+        }
+        for table in &self.config.history_tables {
+            table_choices.insert(table.clone());
+        }
+        let all_history_tables =
+            self.config.history_tables.is_empty() && self.config.history_table.is_empty();
+        let mut selected_history_tables = self
+            .config
+            .history_tables
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        if selected_history_tables.is_empty() && !self.config.history_table.is_empty() {
+            selected_history_tables.insert(self.config.history_table.clone());
         }
         let mut body = column().gap_4().child(
             panel()
@@ -1024,7 +1093,7 @@ impl Dashboard {
                         .child(
                             row().flex_wrap().gap_2().children(
                                 std::iter::once(String::new())
-                                    .chain(history_tables)
+                                    .chain(table_choices.iter().cloned())
                                     .enumerate()
                                     .map(|(index, table)| {
                                         let label = if table.is_empty() {
@@ -1032,15 +1101,58 @@ impl Dashboard {
                                         } else {
                                             table.clone()
                                         };
-                                        button(
-                                            "history-table",
-                                            index,
-                                            label,
-                                            table == self.config.history_table,
-                                        )
-                                        .on_click(
+                                        let selected = if table.is_empty() {
+                                            all_history_tables
+                                        } else {
+                                            all_history_tables
+                                                || selected_history_tables.contains(&table)
+                                        };
+                                        button("history-table", index, label, selected).on_click(
                                             cx.listener(move |state, _, _, cx| {
-                                                state.config.history_table.clone_from(&table);
+                                                if table.is_empty() {
+                                                    state.config.history_tables.clear();
+                                                    state.config.history_table.clear();
+                                                } else {
+                                                    let select_all = state
+                                                        .config
+                                                        .history_tables
+                                                        .is_empty()
+                                                        && state.config.history_table.is_empty();
+                                                    if select_all {
+                                                        state.config.history_tables =
+                                                            vec![table.clone()];
+                                                    } else {
+                                                        if state.config.history_tables.is_empty()
+                                                            && !state
+                                                                .config
+                                                                .history_table
+                                                                .is_empty()
+                                                        {
+                                                            state.config.history_tables =
+                                                                vec![state
+                                                                    .config
+                                                                    .history_table
+                                                                    .clone()];
+                                                            state.config.history_table.clear();
+                                                        }
+                                                        if state
+                                                            .config
+                                                            .history_tables
+                                                            .contains(&table)
+                                                        {
+                                                            state
+                                                                .config
+                                                                .history_tables
+                                                                .retain(|item| item != &table);
+                                                        } else {
+                                                            state
+                                                                .config
+                                                                .history_tables
+                                                                .push(table.clone());
+                                                        }
+                                                    }
+                                                }
+                                                state.persist_preferences();
                                                 cx.notify();
                                             }),
                                         )
@@ -1250,7 +1362,7 @@ fn history_key(source: Source, chart: &str) -> (Source, &str) {
 fn history_levels<'a>(
     visible: &[&'a Play],
     charts: &'a [Chart],
-    selected_table: &str,
+    selected_tables: &BTreeSet<String>,
 ) -> HashMap<(Source, &'a str), BTreeSet<String>> {
     let wanted = visible
         .iter()
@@ -1260,7 +1372,7 @@ fn history_levels<'a>(
     for chart in charts.iter().filter(|chart| {
         !chart.table.is_empty()
             && chart.table != "BMS Search"
-            && (selected_table.is_empty() || chart.table == selected_table)
+            && (selected_tables.is_empty() || selected_tables.contains(&chart.table))
     }) {
         let key = history_key(chart.source, &chart.id);
         let level = chart.level.trim();

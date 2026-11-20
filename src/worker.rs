@@ -20,6 +20,7 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 pub enum Command {
     Refresh,
     Configure(Box<Config>),
+    SavePreferences(Box<Config>),
 }
 
 #[derive(Default)]
@@ -290,6 +291,18 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                 }
                 next_scan = true;
             }
+            Ok(Command::SavePreferences(new_config)) => match save_config(&new_config) {
+                Ok(()) => {
+                    config_error = None;
+                    saved_config = Some(*new_config);
+                }
+                Err(error) => {
+                    config_error = Some(new_config.language.format(
+                        "設定を保存できません: {error}",
+                        &[("error", &format!("{error:#}"))],
+                    ));
+                }
+            },
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }

@@ -86,6 +86,19 @@ pub enum BmzInput {
     Controller,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "source")]
+pub enum StatsGame {
+    Bms,
+    Game(Source),
+}
+
+impl Default for StatsGame {
+    fn default() -> Self {
+        Self::Bms
+    }
+}
+
 impl BmzInput {
     pub fn label(self) -> &'static str {
         match self {
@@ -194,6 +207,18 @@ pub struct Config {
     pub rizu: PathBuf,
     #[serde(default)]
     pub history_table: String,
+    #[serde(default)]
+    pub history_tables: Vec<String>,
+    #[serde(default)]
+    pub stats_game: StatsGame,
+    #[serde(default)]
+    pub stats_table: String,
+    #[serde(default)]
+    pub stats_mode: String,
+    #[serde(default)]
+    pub stats_bmz_rule: Option<BmzRule>,
+    #[serde(default)]
+    pub stats_bmz_input: Option<BmzInput>,
 }
 
 impl Default for Config {
@@ -225,6 +250,12 @@ impl Default for Config {
             djmax_capture: true,
             rizu: r"D:\Games\soundsphere".into(),
             history_table: String::new(),
+            history_tables: Vec::new(),
+            stats_game: StatsGame::default(),
+            stats_table: String::new(),
+            stats_mode: String::new(),
+            stats_bmz_rule: None,
+            stats_bmz_input: None,
         }
     }
 }
