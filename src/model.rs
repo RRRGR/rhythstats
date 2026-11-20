@@ -1,0 +1,274 @@
+use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
+pub enum Source {
+    Bmz,
+    Beatoraja,
+    Ksm,
+    Osu,
+    Djmax,
+    Rizu,
+}
+
+impl Source {
+    pub const ALL: [Self; 6] = [
+        Self::Bmz,
+        Self::Beatoraja,
+        Self::Ksm,
+        Self::Osu,
+        Self::Djmax,
+        Self::Rizu,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Bmz => "BMZ Player",
+            Self::Beatoraja => "beatoraja / LR2oraja",
+            Self::Ksm => "K-Shoot MANIA",
+            Self::Osu => "osu! stable",
+            Self::Djmax => "DJMAX RESPECT V",
+            Self::Rizu => "Rizu",
+        }
+    }
+
+    pub fn is_bms(self) -> bool {
+        matches!(self, Self::Bmz | Self::Beatoraja)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Kind {
+    Attempt,
+    Snapshot,
+    Update,
+}
+
+impl Kind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Attempt => "プレー",
+            Self::Snapshot => "ベスト記録",
+            Self::Update => "記録更新",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Lamp {
+    pub rank: i32,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Play {
+    pub source: Source,
+    pub id: String,
+    pub chart: String,
+    pub title: String,
+    pub artist: String,
+    pub mode: String,
+    pub level: String,
+    pub variant: String,
+    pub at: Option<i64>,
+    pub score: Option<i64>,
+    pub max_score: Option<i64>,
+    pub accuracy: Option<f64>,
+    pub lamp: Option<Lamp>,
+    pub kind: Kind,
+}
+
+impl Play {
+    pub fn metric(&self) -> Option<f64> {
+        match self.source {
+            Source::Bmz | Source::Beatoraja | Source::Djmax | Source::Rizu => {
+                self.accuracy.or_else(|| {
+                    let max = self.max_score.filter(|max| *max > 0)?;
+                    Some(self.score? as f64 * 100.0 / max as f64)
+                })
+            }
+            _ => self.score.map(|score| score as f64),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Hash, Serialize, Deserialize)]
+pub struct Chart {
+    pub source: Source,
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub mode: String,
+    pub level: String,
+    pub table: String,
+}
+
+#[derive(Default)]
+pub struct Import {
+    pub plays: Vec<Play>,
+    pub charts: Vec<Chart>,
+    pub notices: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub bmz: PathBuf,
+    pub bmz_profile: String,
+    pub beatoraja: PathBuf,
+    pub beatoraja_profile: String,
+    pub ksm: PathBuf,
+    pub ksm_profile: String,
+    pub osu: PathBuf,
+    pub djmax: PathBuf,
+    pub djmax_screenshots: PathBuf,
+    pub djmax_capture: bool,
+    pub rizu: PathBuf,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let steam = std::env::var_os("ProgramFiles(x86)")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"))
+            .join(r"Steam\userdata");
+        let screenshots = std::fs::read_dir(steam)
+            .ok()
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .map(|entry| entry.path().join(r"760\remote\960170\screenshots"))
+            .filter(|path| path.is_dir())
+            .max_by_key(|path| path.metadata().and_then(|m| m.modified()).ok())
+            .unwrap_or_default();
+        Self {
+            bmz: r"D:\Games\bms\BMZ Player".into(),
+            bmz_profile: "default".into(),
+            beatoraja: r"D:\Games\bms\beatoraja0.8.8-jre-win64 - コピー".into(),
+            beatoraja_profile: "player1".into(),
+            ksm: r"D:\Download\kshootmania_v175a\kshootmania".into(),
+            ksm_profile: "PLAYER".into(),
+            osu: r"D:\Games\osu!\Screenshots".into(),
+            djmax: r"D:\SteamLibrary\steamapps\common\DJMAX RESPECT V".into(),
+            djmax_screenshots: screenshots,
+            djmax_capture: true,
+            rizu: r"D:\Games\soundsphere".into(),
+        }
+    }
+}
+
+pub fn japan_time(at: i64) -> Option<DateTime<FixedOffset>> {
+    Some(DateTime::from_timestamp(at, 0)?.with_timezone(&FixedOffset::east_opt(9 * 3600)?))
+}
+
+pub fn today() -> NaiveDate {
+    japan_time(Utc::now().timestamp())
+        .expect("current time in JST")
+        .date_naive()
+}
+
+#[derive(Default, Debug)]
+pub struct Review {
+    pub attempts: usize,
+    pub updates: usize,
+    pub new_charts: usize,
+    pub score_improvements: usize,
+    pub lamp_improvements: usize,
+}
+
+pub fn summarize(data: &[&Play], date: NaiveDate) -> Review {
+    let mut prior = BTreeMap::<_, (Option<f64>, Option<i32>)>::new();
+    let mut current = BTreeMap::<_, (Option<f64>, Option<i32>)>::new();
+    let mut known_charts = BTreeSet::new();
+    let mut charts_played = BTreeSet::new();
+    let mut review = Review::default();
+    for play in data {
+        let Some(day) = play.at.and_then(japan_time).map(|at| at.date_naive()) else {
+            continue;
+        };
+        if day > date || play.kind == Kind::Snapshot {
+            continue;
+        }
+        let chart = (play.source, play.chart.as_str());
+        let records = if day == date {
+            match play.kind {
+                Kind::Attempt => {
+                    review.attempts += 1;
+                    charts_played.insert(chart);
+                }
+                Kind::Update => review.updates += 1,
+                Kind::Snapshot => {}
+            }
+            &mut current
+        } else {
+            known_charts.insert(chart);
+            &mut prior
+        };
+        let key = (chart, play.variant.as_str());
+        let best = records.entry(key).or_default();
+        if let Some(metric) = play.metric() {
+            best.0 = Some(best.0.map_or(metric, |old| old.max(metric)));
+        }
+        best.1 = best.1.max(play.lamp.as_ref().map(|lamp| lamp.rank));
+    }
+    let mut improved_scores = BTreeSet::new();
+    let mut improved_lamps = BTreeSet::new();
+    for (key, value) in current {
+        if let Some(old) = prior.get(&key) {
+            if matches!((old.0, value.0), (Some(a), Some(b)) if b > a) {
+                improved_scores.insert(key.0);
+            }
+            if matches!((old.1, value.1), (Some(a), Some(b)) if b > a) {
+                improved_lamps.insert(key.0);
+            }
+        }
+    }
+    review.new_charts = charts_played.difference(&known_charts).count();
+    review.score_improvements = improved_scores.len();
+    review.lamp_improvements = improved_lamps.len();
+    review
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jst_review_counts_one_chart_across_variants() {
+        let make_play = |at, variant: &str, score, kind| Play {
+            source: Source::Bmz,
+            id: format!("{at}:{variant}"),
+            chart: "chart".into(),
+            title: "Chart".into(),
+            artist: "Artist".into(),
+            mode: "7K".into(),
+            level: "12".into(),
+            variant: variant.into(),
+            at: Some(at),
+            score: Some(score),
+            max_score: Some(100),
+            accuracy: None,
+            lamp: None,
+            kind,
+        };
+        let midnight = 15 * 3600;
+        let data = [
+            make_play(midnight - 1, "A", 50, Kind::Attempt),
+            make_play(midnight - 1, "B", 60, Kind::Attempt),
+            make_play(midnight, "A", 70, Kind::Attempt),
+            make_play(midnight + 1, "B", 80, Kind::Attempt),
+            make_play(midnight + 2, "A", 100, Kind::Snapshot),
+        ];
+        let review = summarize(
+            &data.iter().collect::<Vec<_>>(),
+            NaiveDate::from_ymd_opt(1970, 1, 2).unwrap(),
+        );
+        assert_eq!(review.attempts, 2);
+        assert_eq!(review.new_charts, 0);
+        assert_eq!(review.score_improvements, 1);
+    }
+}

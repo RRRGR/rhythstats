@@ -1,0 +1,340 @@
+use crate::{
+    model::{Chart, Config, Import, Kind, Play, Source},
+    sources::{bms, djmax, ksm, osu, rizu},
+    store::Store,
+};
+use anyhow::{Context, Result};
+use chrono::Utc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+    sync::{
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+        Arc,
+    },
+    time::{Duration, Instant},
+};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+pub enum Command {
+    Refresh,
+    Configure(Box<Config>),
+}
+
+#[derive(Default)]
+pub struct Data {
+    pub plays: Arc<[Play]>,
+    pub charts: Arc<[Chart]>,
+    pub status: BTreeMap<Source, Status>,
+    pub running: BTreeSet<Source>,
+    pub review: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Default)]
+pub struct Status {
+    pub records: usize,
+    pub charts: usize,
+    pub notices: Vec<String>,
+    pub error: Option<String>,
+}
+
+pub fn data_dir() -> PathBuf {
+    if let Some(directory) = std::env::var_os("RHYTHSTATS_DATA_DIR") {
+        return directory.into();
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("RhythStats")
+}
+
+pub fn load_config() -> Config {
+    fs::read(data_dir().join("config.json"))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
+fn save_config(config: &Config) -> Result<()> {
+    let dir = data_dir();
+    fs::create_dir_all(&dir)?;
+    let saved = dir.join("config.json");
+    let staging = dir.join("config.new.json");
+    fs::write(&staging, serde_json::to_vec_pretty(config)?)?;
+    fs::rename(staging, saved)?;
+    Ok(())
+}
+
+fn scope(config: &Config, source: Source) -> String {
+    let (path, detail) = match source {
+        Source::Bmz => (&config.bmz, config.bmz_profile.clone()),
+        Source::Beatoraja => (&config.beatoraja, config.beatoraja_profile.clone()),
+        Source::Ksm => (&config.ksm, config.ksm_profile.clone()),
+        Source::Osu => (&config.osu, String::new()),
+        Source::Djmax => (&config.djmax, String::new()),
+        Source::Rizu => (&config.rizu, String::new()),
+    };
+    format!(
+        "{source:?}:{}:{detail}",
+        path.to_string_lossy()
+            .trim_end_matches(['/', '\\'])
+            .to_lowercase()
+    )
+}
+
+fn read_source(
+    config: &Config,
+    source: Source,
+    djmax: &mut djmax::Tracker,
+    running: bool,
+) -> Result<Import> {
+    match source {
+        Source::Bmz => bms::bmz(&config.bmz, &config.bmz_profile),
+        Source::Beatoraja => bms::beatoraja(&config.beatoraja, &config.beatoraja_profile),
+        Source::Ksm => ksm::read(&config.ksm, &config.ksm_profile),
+        Source::Osu => osu::read(&config.osu),
+        Source::Djmax => djmax.scan(
+            &config.djmax,
+            &config.djmax_screenshots,
+            running && config.djmax_capture,
+        ),
+        Source::Rizu => rizu::read(&config.rizu),
+    }
+}
+
+fn process_sources(system: &mut System, config: &Config) -> BTreeSet<Source> {
+    system.refresh_processes_specifics(
+        ProcessesToUpdate::All,
+        true,
+        ProcessRefreshKind::nothing()
+            .with_exe(UpdateKind::OnlyIfNotSet)
+            .with_cmd(UpdateKind::OnlyIfNotSet),
+    );
+    system
+        .processes()
+        .values()
+        .filter_map(|process| {
+            let name = process.name().to_string_lossy().to_lowercase();
+            match name.as_str() {
+                "bmz-player.exe" => Some(Source::Bmz),
+                "beatoraja.exe" | "lr2oraja.exe" => Some(Source::Beatoraja),
+                "ksm-enhanced-vertical.exe" | "kshootmania.exe" => Some(Source::Ksm),
+                "osu!.exe" => Some(Source::Osu),
+                "djmax respect v.exe" => Some(Source::Djmax),
+                "rizu.exe" | "soundsphere.exe" => Some(Source::Rizu),
+                "love.exe" | "lovec.exe" => process
+                    .exe()
+                    .is_some_and(|exe| exe.starts_with(&config.rizu))
+                    .then_some(Source::Rizu),
+                "java.exe" | "javaw.exe" => {
+                    let beneath = process
+                        .exe()
+                        .is_some_and(|exe| exe.starts_with(&config.beatoraja));
+                    let named = process.cmd().iter().any(|arg| {
+                        let arg = arg.to_string_lossy().to_lowercase();
+                        arg.contains("beatoraja.jar")
+                            || arg.contains("lr2oraja.jar")
+                            || arg.contains("bms.player.beatoraja")
+                    });
+                    (beneath || named).then_some(Source::Beatoraja)
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+pub fn start(config: Config) -> (Sender<Command>, Receiver<Data>) {
+    let (commands, input) = mpsc::channel();
+    let (output, events) = mpsc::channel();
+    std::thread::spawn(move || {
+        if let Err(error) = run(config, &input, &output) {
+            let _ = output.send(Data {
+                error: Some(format!("{error:#}")),
+                ..Data::default()
+            });
+        }
+    });
+    (commands, events)
+}
+
+fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) -> Result<()> {
+    let dir = data_dir();
+    fs::create_dir_all(&dir).with_context(|| format!("保存先: {}", dir.display()))?;
+    let mut store = Store::open(&dir.join("records.sqlite3"))?;
+    let mut system = System::new();
+    let mut tracker = djmax::Tracker::default();
+    let mut status = BTreeMap::<Source, Status>::new();
+    let mut previous = BTreeSet::new();
+    let mut pending_review = BTreeMap::<Source, u8>::new();
+    let mut last_full_scan = None::<Instant>;
+    let mut next_scan = true;
+    let mut config_error = None;
+    let mut cached_plays = Arc::<[Play]>::default();
+    let mut cached_charts = Arc::<[Chart]>::default();
+    loop {
+        let running = process_sources(&mut system, &config);
+        for source in previous.difference(&running) {
+            pending_review.insert(*source, 3);
+        }
+        let mut review = false;
+        let watching_ksm = last_full_scan.is_some()
+            && (running.contains(&Source::Ksm) || pending_review.contains_key(&Source::Ksm));
+        let periodic = last_full_scan.is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
+        if next_scan || periodic {
+            last_full_scan = Some(Instant::now());
+        }
+        let now = Utc::now().timestamp();
+        let mut changed = next_scan || running != previous;
+        let mut reload = next_scan;
+        for source in Source::ALL {
+            if source != Source::Djmax
+                && !next_scan
+                && !pending_review.contains_key(&source)
+                && !(periodic && running.contains(&source))
+            {
+                continue;
+            }
+            let source_scope = scope(&config, source);
+            let result = read_source(&config, source, &mut tracker, running.contains(&source))
+                .and_then(|import| {
+                    if source == Source::Djmax
+                        && import.plays.is_empty()
+                        && import.charts.is_empty()
+                    {
+                        return Ok(import.notices);
+                    }
+                    reload |= store.merge(&source_scope, source, &import, now, watching_ksm)?;
+                    Ok(import.notices)
+                });
+            if let Some(remaining) = pending_review.get_mut(&source) {
+                *remaining -= 1;
+                if result.is_ok() || *remaining == 0 {
+                    pending_review.remove(&source);
+                    review = true;
+                }
+            }
+            let state = status.entry(source).or_default();
+            match result {
+                Ok(notices) => {
+                    changed |= state.error.is_some();
+                    state.error = None;
+                    if source != Source::Djmax || !notices.is_empty() {
+                        changed |= notices != state.notices;
+                        state.notices = notices;
+                    }
+                }
+                Err(error) => {
+                    let error = format!("{error:#}");
+                    changed |= state.error.as_ref() != Some(&error);
+                    state.error = Some(error);
+                }
+            }
+        }
+        if reload {
+            let mut all_plays = Vec::new();
+            let mut all_charts = Vec::new();
+            for source in Source::ALL {
+                let state = status.entry(source).or_default();
+                match store.load(&scope(&config, source)) {
+                    Ok((plays, charts)) => {
+                        state.records = plays.len();
+                        state.charts = charts.len();
+                        all_plays.extend(plays);
+                        all_charts.extend(charts);
+                    }
+                    Err(error) => state.error = Some(format!("{error:#}")),
+                }
+            }
+            all_plays.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
+            cached_plays = all_plays.into();
+            cached_charts = all_charts.into();
+        }
+        if changed || reload || review {
+            let data = Data {
+                plays: cached_plays.clone(),
+                charts: cached_charts.clone(),
+                status: status.clone(),
+                running: running.clone(),
+                review,
+                error: config_error.clone(),
+            };
+            if output.send(data).is_err() {
+                break;
+            }
+        }
+        previous = running;
+        next_scan = false;
+        match commands.recv_timeout(Duration::from_secs(2)) {
+            Ok(Command::Refresh) => next_scan = true,
+            Ok(Command::Configure(new_config)) => {
+                config_error = save_config(&new_config)
+                    .err()
+                    .map(|error| format!("設定を保存できません: {error:#}"));
+                config = *new_config;
+                tracker = djmax::Tracker::default();
+                pending_review.clear();
+                next_scan = true;
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    Ok(())
+}
+
+pub fn check_imports() -> Result<()> {
+    let config = load_config();
+    let mut tracker = djmax::Tracker::default();
+    let mut failures = 0;
+    for source in Source::ALL {
+        match read_source(&config, source, &mut tracker, false) {
+            Ok(import) => {
+                let attempts = import
+                    .plays
+                    .iter()
+                    .filter(|play| play.kind == Kind::Attempt)
+                    .count();
+                let updates = import
+                    .plays
+                    .iter()
+                    .filter(|play| play.kind == Kind::Update)
+                    .count();
+                let named = import
+                    .plays
+                    .iter()
+                    .filter(|play| !play.artist.is_empty())
+                    .count();
+                let tables = import
+                    .charts
+                    .iter()
+                    .filter(|chart| !chart.table.is_empty())
+                    .map(|chart| chart.table.as_str())
+                    .collect::<BTreeSet<_>>();
+                println!(
+                    "{}: {} records, {} attempts, {} updates, {} named, {} chart entries",
+                    source.label(),
+                    import.plays.len(),
+                    attempts,
+                    updates,
+                    named,
+                    import.charts.len()
+                );
+                if !tables.is_empty() {
+                    println!("  {}", tables.into_iter().collect::<Vec<_>>().join(", "));
+                }
+                for notice in import.notices {
+                    println!("  {notice}");
+                }
+            }
+            Err(error) => {
+                failures += 1;
+                eprintln!("{}: {error:#}", source.label());
+            }
+        }
+    }
+    anyhow::ensure!(failures == 0, "{failures} import errors");
+    Ok(())
+}

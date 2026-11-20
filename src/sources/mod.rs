@@ -1,0 +1,16 @@
+pub mod bms;
+pub mod djmax;
+pub mod ksm;
+pub mod osu;
+pub mod rizu;
+
+use anyhow::Context;
+use rusqlite::{Connection, OpenFlags};
+use std::path::Path;
+
+pub fn open_sqlite(path: &Path) -> anyhow::Result<Connection> {
+    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .with_context(|| format!("読み込み: {}", path.display()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(2))?;
+    Ok(conn)
+}

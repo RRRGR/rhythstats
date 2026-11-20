@@ -1,0 +1,1118 @@
+use crate::{
+    model::{japan_time, summarize, today, Config, Kind, Play, Source},
+    stats::{self, Filter},
+    worker::{self, Command, Data},
+};
+use chrono::{Days, NaiveDate};
+use gpui::{
+    div, prelude::*, px, relative, rgb, size, App, Application, Bounds, Context, Div,
+    PathPromptOptions, Stateful, TitlebarOptions, Window, WindowBounds, WindowOptions,
+};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::mpsc::{Receiver, Sender, TryRecvError},
+    time::Duration,
+};
+
+const BG: u32 = 0x10141e;
+const SIDEBAR: u32 = 0x151b28;
+const PANEL: u32 = 0x1a2232;
+const LINE: u32 = 0x303b50;
+const TEXT: u32 = 0xeaf0fa;
+const MUTED: u32 = 0xa7b4ca;
+const ACCENT: u32 = 0xa8eac9;
+const PAGE_SIZE: usize = 40;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Review,
+    History,
+    Stats,
+    Settings,
+}
+
+impl Tab {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Review => "日次振り返り",
+            Self::History => "プレー履歴",
+            Self::Stats => "難易度別統計",
+            Self::Settings => "設定",
+        }
+    }
+}
+
+pub fn run() {
+    Application::new().run(|cx: &mut App| {
+        cx.on_window_closed(|cx| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
+        let bounds = Bounds::centered(None, size(px(1220.), px(800.)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(860.), px(550.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some("RhythStats".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            |window, cx| cx.new(|cx| Dashboard::new(window, cx)),
+        )
+        .expect("RhythStats window");
+        cx.activate(true);
+    });
+}
+
+struct Dashboard {
+    tab: Tab,
+    date: NaiveDate,
+    filter: Filter,
+    stats_filter: Filter,
+    table: String,
+    choosing_table: bool,
+    mode: String,
+    expanded: Option<String>,
+    only_attempts: bool,
+    page: usize,
+    level_page: usize,
+    chart_page: usize,
+    config: Config,
+    saved: Config,
+    commands: Sender<Command>,
+    updates: Receiver<Data>,
+    data: Data,
+    loading: bool,
+    ui_error: Option<String>,
+}
+
+impl Dashboard {
+    fn new(window: &Window, cx: &mut Context<Self>) -> Self {
+        let config = worker::load_config();
+        let (commands, updates) = worker::start(config.clone());
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(300))
+                .await;
+            if this
+                .update_in(cx, |state, window, cx| state.receive(window, cx))
+                .is_err()
+            {
+                break;
+            }
+        })
+        .detach();
+        Self {
+            tab: Tab::Review,
+            date: today(),
+            filter: Filter::All,
+            stats_filter: Filter::Bms,
+            table: String::new(),
+            choosing_table: false,
+            mode: String::new(),
+            expanded: None,
+            only_attempts: false,
+            page: 0,
+            level_page: 0,
+            chart_page: 0,
+            saved: config.clone(),
+            config,
+            commands,
+            updates,
+            data: Data::default(),
+            loading: true,
+            ui_error: None,
+        }
+    }
+
+    fn receive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut review = false;
+        let mut received = false;
+        loop {
+            match self.updates.try_recv() {
+                Ok(data) => {
+                    review |= data.review;
+                    self.data = data;
+                    self.loading = false;
+                    received = true;
+                }
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    if self.loading {
+                        self.loading = false;
+                        received = true;
+                    }
+                    break;
+                }
+            }
+        }
+        if review {
+            self.tab = Tab::Review;
+            self.date = today();
+            self.filter = Filter::All;
+            self.page = 0;
+            window.activate_window();
+        }
+        if received {
+            cx.notify();
+        }
+    }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> Div {
+        let mut side = column()
+            .w(px(184.))
+            .flex_shrink_0()
+            .h_full()
+            .bg(rgb(SIDEBAR))
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .px_4()
+            .py_6()
+            .gap_3()
+            .child(
+                div()
+                    .px_2()
+                    .mb_4()
+                    .text_size(px(24.))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(ACCENT))
+                    .child("RhythStats"),
+            );
+        for (index, tab) in [Tab::Review, Tab::History, Tab::Stats, Tab::Settings]
+            .into_iter()
+            .enumerate()
+        {
+            side = side.child(
+                button("nav", index, tab.title(), tab == self.tab)
+                    .w_full()
+                    .on_click(cx.listener(move |state, _, _, cx| {
+                        state.tab = tab;
+                        state.page = 0;
+                        cx.notify();
+                    })),
+            );
+        }
+        let status = if self.loading {
+            "読み込み中"
+        } else if self.data.running.is_empty() {
+            "ゲームを監視中"
+        } else {
+            "プレーを検出中"
+        };
+        side.child(div().flex_1())
+            .child(muted(status).px_2())
+            .child(
+                button("refresh", 0, "再読み込み", false).on_click(cx.listener(
+                    |state, _, _, cx| {
+                        state.loading = state.commands.send(Command::Refresh).is_ok();
+                        cx.notify();
+                    },
+                )),
+            )
+    }
+
+    fn filters(&self, statistics: bool, cx: &mut Context<Self>) -> Div {
+        let active = if statistics {
+            self.stats_filter
+        } else {
+            self.filter
+        };
+        row()
+            .flex_wrap()
+            .gap_2()
+            .children(
+                Filter::choices(statistics)
+                    .enumerate()
+                    .map(|(index, filter)| {
+                        button("game", index, filter.label(), filter == active).on_click(
+                            cx.listener(move |state, _, _, cx| {
+                                if statistics {
+                                    if state.stats_filter != filter {
+                                        state.stats_filter = filter;
+                                        state.table = if filter == Filter::Game(Source::Ksm) {
+                                            "OS/US v5".into()
+                                        } else {
+                                            String::new()
+                                        };
+                                        state.mode.clear();
+                                        state.choosing_table = false;
+                                        state.expanded = None;
+                                        state.level_page = 0;
+                                    }
+                                } else {
+                                    state.filter = filter;
+                                    state.page = 0;
+                                }
+                                cx.notify();
+                            }),
+                        )
+                    }),
+            )
+    }
+
+    fn review(&self, cx: &mut Context<Self>) -> Div {
+        let eligible = self
+            .data
+            .plays
+            .iter()
+            .filter(|play| self.filter.matches(play.source))
+            .collect::<Vec<_>>();
+        let summary = summarize(&eligible, self.date);
+        let day = |play: &Play| play.at.and_then(japan_time).map(|time| time.date_naive());
+        let rows = eligible
+            .iter()
+            .copied()
+            .filter(|play| play.kind != Kind::Snapshot && day(play) == Some(self.date))
+            .collect::<Vec<_>>();
+        let previous_record = eligible
+            .iter()
+            .filter(|play| play.kind != Kind::Snapshot)
+            .filter_map(|play| day(play))
+            .filter(|date| *date < self.date)
+            .max();
+        let mut controls = row()
+            .flex_wrap()
+            .gap_2()
+            .child(
+                button("date", 0, "前日", false).on_click(cx.listener(|state, _, _, cx| {
+                    if let Some(date) = state.date.checked_sub_days(Days::new(1)) {
+                        state.date = date;
+                        state.page = 0;
+                        cx.notify();
+                    }
+                })),
+            )
+            .child(
+                div()
+                    .px_2()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(self.date.format("%Y/%m/%d").to_string()),
+            );
+        if self.date < today() {
+            controls = controls.child(button("date", 1, "翌日", false).on_click(cx.listener(
+                |state, _, _, cx| {
+                    if let Some(date) = state.date.checked_add_days(Days::new(1)) {
+                        state.date = date;
+                        state.page = 0;
+                        cx.notify();
+                    }
+                },
+            )));
+        }
+        controls = controls.child(button("date", 2, "今日", self.date == today()).on_click(
+            cx.listener(|state, _, _, cx| {
+                state.date = today();
+                state.page = 0;
+                cx.notify();
+            }),
+        ));
+        if let Some(date) = previous_record {
+            controls = controls.child(
+                button(
+                    "date",
+                    3,
+                    format!("前回の記録  {}", date.format("%m/%d")),
+                    false,
+                )
+                .on_click(cx.listener(move |state, _, _, cx| {
+                    state.date = date;
+                    state.page = 0;
+                    cx.notify();
+                })),
+            );
+        }
+        column()
+            .gap_5()
+            .child(controls)
+            .child(self.filters(false, cx))
+            .child(
+                row().flex_wrap().gap_3().children(
+                    [
+                        ("保存されたプレー", summary.attempts),
+                        ("記録更新ログ", summary.updates),
+                        ("履歴上の初プレー譜面", summary.new_charts),
+                        ("スコア更新譜面", summary.score_improvements),
+                        ("ランプ更新譜面", summary.lamp_improvements),
+                    ]
+                    .into_iter()
+                    .map(|(label, count)| {
+                        panel()
+                            .min_w(px(142.))
+                            .flex_1()
+                            .px_4()
+                            .py_3()
+                            .child(muted(label))
+                            .child(
+                                div()
+                                    .text_size(px(27.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(count.to_string()),
+                            )
+                    }),
+                ),
+            )
+            .child(self.play_list(&rows, false, cx))
+    }
+
+    fn history(&self, cx: &mut Context<Self>) -> Div {
+        let rows = self
+            .data
+            .plays
+            .iter()
+            .filter(|play| {
+                self.filter.matches(play.source)
+                    && (!self.only_attempts || play.kind == Kind::Attempt)
+            })
+            .collect::<Vec<_>>();
+        column()
+            .gap_4()
+            .child(self.filters(false, cx))
+            .child(
+                row()
+                    .gap_3()
+                    .child(
+                        button("attempts", 0, "プレーのみ", self.only_attempts).on_click(
+                            cx.listener(|state, _, _, cx| {
+                                state.only_attempts = !state.only_attempts;
+                                state.page = 0;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(muted(format!("{} 件", rows.len()))),
+            )
+            .child(self.play_list(&rows, true, cx))
+    }
+
+    fn play_list(&self, plays: &[&Play], dates: bool, cx: &mut Context<Self>) -> Div {
+        if plays.is_empty() {
+            return panel().p_5().child(muted(if self.loading {
+                "ゲームの記録を読み込んでいます。"
+            } else {
+                "該当するプレー・記録更新はありません。"
+            }));
+        }
+        let pages = plays.len().div_ceil(PAGE_SIZE);
+        let page = self.page.min(pages - 1);
+        column()
+            .gap_3()
+            .child(pagination(page, pages, false, cx))
+            .child(
+                panel().children(
+                    plays
+                        .iter()
+                        .skip(page * PAGE_SIZE)
+                        .take(PAGE_SIZE)
+                        .map(|play| {
+                            let at = play.at.and_then(japan_time).map_or_else(
+                                || "—".to_owned(),
+                                |time| {
+                                    time.format(if dates { "%Y/%m/%d %H:%M" } else { "%H:%M" })
+                                        .to_string()
+                                },
+                            );
+                            let metric = play.metric().map_or_else(
+                                || "—".to_owned(),
+                                |score| {
+                                    if matches!(play.source, Source::Ksm | Source::Osu) {
+                                        format!("{score:.0}")
+                                    } else {
+                                        format!("{score:.2}%")
+                                    }
+                                },
+                            );
+                            let lamp = play.lamp.as_ref().map_or("—", |lamp| lamp.name.as_str());
+                            row()
+                                .px_4()
+                                .py_3()
+                                .gap_3()
+                                .border_b_1()
+                                .border_color(rgb(LINE))
+                                .child(
+                                    muted(at)
+                                        .w(px(if dates { 125. } else { 47. }))
+                                        .flex_shrink_0(),
+                                )
+                                .child(
+                                    column()
+                                        .min_w_0()
+                                        .flex_1()
+                                        .child(div().truncate().child(play.title.clone()))
+                                        .child(
+                                            muted(
+                                                [
+                                                    play.source.label(),
+                                                    &play.artist,
+                                                    &play.mode,
+                                                    &play.level,
+                                                    play.kind.label(),
+                                                ]
+                                                .into_iter()
+                                                .filter(|part| !part.is_empty())
+                                                .collect::<Vec<_>>()
+                                                .join("  ·  "),
+                                            )
+                                            .truncate(),
+                                        ),
+                                )
+                                .child(div().w(px(90.)).flex_shrink_0().text_right().child(metric))
+                                .child(
+                                    muted(lamp.to_owned())
+                                        .w(px(104.))
+                                        .flex_shrink_0()
+                                        .text_right(),
+                                )
+                        }),
+                ),
+            )
+    }
+
+    fn statistics(&self, cx: &mut Context<Self>) -> Div {
+        let mut tables = BTreeSet::new();
+        let mut modes = BTreeSet::new();
+        for chart in self
+            .data
+            .charts
+            .iter()
+            .filter(|chart| self.stats_filter.matches(chart.source))
+        {
+            if !chart.table.is_empty() {
+                tables.insert(chart.table.as_str());
+            }
+            if !chart.mode.is_empty() {
+                modes.insert(chart.mode.as_str());
+            }
+        }
+        for play in self
+            .data
+            .plays
+            .iter()
+            .filter(|play| self.stats_filter.matches(play.source))
+        {
+            if !play.mode.is_empty() {
+                modes.insert(play.mode.as_str());
+            }
+        }
+        let table = if tables.contains(self.table.as_str()) {
+            &self.table
+        } else {
+            ""
+        };
+        let mode = if modes.contains(self.mode.as_str()) {
+            &self.mode
+        } else {
+            ""
+        };
+        let levels = stats::difficulties(
+            &self.data.charts,
+            &self.data.plays,
+            self.stats_filter,
+            table,
+            mode,
+        );
+        let mut body = column().gap_4().child(self.filters(true, cx));
+        if !tables.is_empty() {
+            let title = if table.is_empty() {
+                "ゲーム内難易度"
+            } else {
+                table
+            };
+            body = body.child(
+                row().gap_3().child(muted("難易度表")).child(
+                    button(
+                        "choose-table",
+                        0,
+                        format!("{title}  ▾"),
+                        self.choosing_table,
+                    )
+                    .on_click(cx.listener(|state, _, _, cx| {
+                        state.choosing_table = !state.choosing_table;
+                        cx.notify();
+                    })),
+                ),
+            );
+        }
+        if self.choosing_table && !tables.is_empty() {
+            body = body.child(
+                row().flex_wrap().gap_2().children(
+                    std::iter::once("")
+                        .chain(tables)
+                        .enumerate()
+                        .map(|(index, name)| {
+                            let value = name.to_owned();
+                            let label = if name.is_empty() {
+                                "ゲーム内難易度".into()
+                            } else {
+                                value.clone()
+                            };
+                            button("table", index, label, name == table).on_click(cx.listener(
+                                move |state, _, _, cx| {
+                                    state.table.clone_from(&value);
+                                    state.choosing_table = false;
+                                    state.expanded = None;
+                                    state.level_page = 0;
+                                    cx.notify();
+                                },
+                            ))
+                        }),
+                ),
+            );
+        }
+        if !modes.is_empty() {
+            body = body.child(
+                row().flex_wrap().gap_2().children(
+                    std::iter::once("")
+                        .chain(modes)
+                        .enumerate()
+                        .map(|(index, name)| {
+                            let value = name.to_owned();
+                            let label = if name.is_empty() {
+                                "全モード".into()
+                            } else {
+                                value.clone()
+                            };
+                            button("mode", index, label, name == mode).on_click(cx.listener(
+                                move |state, _, _, cx| {
+                                    state.mode.clone_from(&value);
+                                    state.expanded = None;
+                                    state.level_page = 0;
+                                    cx.notify();
+                                },
+                            ))
+                        }),
+                ),
+            );
+        }
+        if levels.is_empty() {
+            return body.child(
+                panel()
+                    .p_5()
+                    .child(muted("この条件で集計できる譜面はありません。")),
+            );
+        }
+        let pages = levels.len().div_ceil(PAGE_SIZE);
+        let page = self.level_page.min(pages - 1);
+        let mut list = panel().child(
+            row()
+                .px_4()
+                .py_3()
+                .gap_4()
+                .child(muted("難易度").w(px(140.)))
+                .child(muted("平均ベスト").w(px(100.)))
+                .child(muted("最高ランプの分布").flex_1()),
+        );
+        for (index, level) in levels
+            .iter()
+            .enumerate()
+            .skip(page * PAGE_SIZE)
+            .take(PAGE_SIZE)
+        {
+            let selected = self.expanded.as_deref() == Some(level.level.as_str());
+            let name = level.level.clone();
+            let total = level.charts.len();
+            let bar = row()
+                .h(px(9.))
+                .w_full()
+                .overflow_hidden()
+                .rounded_full()
+                .children(level.lamps.iter().rev().map(|((rank, _), count)| {
+                    div()
+                        .h_full()
+                        .flex_shrink_0()
+                        .w(relative(*count as f32 / total as f32))
+                        .bg(rgb(lamp_color(*rank)))
+                }));
+            let labels =
+                row()
+                    .flex_wrap()
+                    .gap_x_3()
+                    .gap_y_1()
+                    .children(level.lamps.iter().rev().map(|((rank, name), count)| {
+                        row()
+                            .gap_1()
+                            .child(div().size(px(8.)).rounded_sm().bg(rgb(lamp_color(*rank))))
+                            .child(muted(format!(
+                                "{name} {count} ({:.0}%)",
+                                *count as f64 * 100.0 / total as f64
+                            )))
+                    }));
+            list = list.child(
+                row()
+                    .id(("level", index))
+                    .cursor_pointer()
+                    .hover(|item| item.bg(rgb(LINE)))
+                    .px_4()
+                    .py_3()
+                    .gap_4()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(div().w(px(140.)).flex_shrink_0().child(format!(
+                        "{}  {}",
+                        if selected { "−" } else { "+" },
+                        name
+                    )))
+                    .child(
+                        div()
+                            .w(px(100.))
+                            .flex_shrink_0()
+                            .text_color(rgb(ACCENT))
+                            .child(level.average.map_or_else(
+                                || "—".into(),
+                                |score| self.stats_filter.metric(score),
+                            )),
+                    )
+                    .child(column().flex_1().min_w_0().gap_2().child(bar).child(labels))
+                    .on_click(cx.listener(move |state, _, _, cx| {
+                        state.expanded = if selected { None } else { Some(name.clone()) };
+                        state.chart_page = 0;
+                        cx.notify();
+                    })),
+            );
+            if selected {
+                let pages = total.div_ceil(PAGE_SIZE);
+                let page = self.chart_page.min(pages - 1);
+                list = list.child(
+                    column()
+                        .bg(rgb(BG))
+                        .px_5()
+                        .py_3()
+                        .gap_2()
+                        .children(
+                            level
+                                .charts
+                                .iter()
+                                .skip(page * PAGE_SIZE)
+                                .take(PAGE_SIZE)
+                                .map(|chart| {
+                                    row()
+                                        .gap_3()
+                                        .py_1()
+                                        .child(
+                                            column()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .child(
+                                                    div().truncate().child(chart.title.to_owned()),
+                                                )
+                                                .child(muted(chart.artist.to_owned()).truncate()),
+                                        )
+                                        .child(div().w(px(91.)).text_right().child(
+                                            chart.score.map_or_else(
+                                                || "—".into(),
+                                                |score| self.stats_filter.metric(score),
+                                            ),
+                                        ))
+                                        .child(
+                                            muted(
+                                                chart
+                                                    .lamp
+                                                    .map_or_else(
+                                                        || {
+                                                            if chart.played {
+                                                                "ランプ不明"
+                                                            } else {
+                                                                "未記録"
+                                                            }
+                                                        },
+                                                        |lamp| lamp.name.as_str(),
+                                                    )
+                                                    .to_owned(),
+                                            )
+                                            .w(px(115.))
+                                            .text_right(),
+                                        )
+                                }),
+                        )
+                        .child(pagination(page, pages, true, cx)),
+                );
+            }
+        }
+        let mut controls = row().gap_2();
+        if page > 0 {
+            controls = controls.child(
+                button("level-pages", 0, "前の難易度ページ", false).on_click(cx.listener(
+                    move |state, _, _, cx| {
+                        state.level_page = page - 1;
+                        state.expanded = None;
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        if pages > 1 {
+            controls = controls.child(muted(format!("{} / {} ページ", page + 1, pages)));
+        }
+        if page + 1 < pages {
+            controls = controls.child(
+                button("level-pages", 1, "次の難易度ページ", false).on_click(cx.listener(
+                    move |state, _, _, cx| {
+                        state.level_page = page + 1;
+                        state.expanded = None;
+                        cx.notify();
+                    },
+                )),
+            );
+        }
+        body.child(controls).child(list)
+    }
+
+    fn settings(&self, cx: &mut Context<Self>) -> Div {
+        let mut body = column().gap_4();
+        for (index, source) in Source::ALL.into_iter().enumerate() {
+            let field = PathField::Game(source);
+            let path = field.path(&self.config);
+            let mut item = panel()
+                .p_4()
+                .gap_2()
+                .child(
+                    row()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(source.label()),
+                        )
+                        .child(button("path", index, "フォルダーを選択", false).on_click(
+                            cx.listener(move |_, _, window, cx| pick_path(field, window, cx)),
+                        )),
+                )
+                .child(muted(path.display().to_string()));
+            if let Some(profile) = profiles(&self.config, source) {
+                let selected = match source {
+                    Source::Bmz => &self.config.bmz_profile,
+                    Source::Beatoraja => &self.config.beatoraja_profile,
+                    Source::Ksm => &self.config.ksm_profile,
+                    _ => unreachable!(),
+                };
+                item = item.child(
+                    row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(muted("プロフィール"))
+                        .children(profile.into_iter().enumerate().map(|(idx, name)| {
+                            let value = name.clone();
+                            button("profile", index * 1000 + idx, name, &value == selected)
+                                .on_click(cx.listener(move |state, _, _, cx| {
+                                    match source {
+                                        Source::Bmz => state.config.bmz_profile.clone_from(&value),
+                                        Source::Beatoraja => {
+                                            state.config.beatoraja_profile.clone_from(&value)
+                                        }
+                                        Source::Ksm => state.config.ksm_profile.clone_from(&value),
+                                        _ => {}
+                                    }
+                                    cx.notify();
+                                }))
+                        })),
+                );
+            }
+            if source == Source::Djmax {
+                item = item
+                    .child(
+                        row()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                button(
+                                    "capture",
+                                    0,
+                                    if self.config.djmax_capture {
+                                        "結果画面 OCR オン"
+                                    } else {
+                                        "結果画面 OCR オフ"
+                                    },
+                                    self.config.djmax_capture,
+                                )
+                                .on_click(cx.listener(
+                                    |state, _, _, cx| {
+                                        state.config.djmax_capture = !state.config.djmax_capture;
+                                        cx.notify();
+                                    },
+                                )),
+                            )
+                            .child(
+                                button(
+                                    "screenshots",
+                                    0,
+                                    "Steam スクリーンショットのフォルダー",
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |_, _, window, cx| {
+                                        pick_path(PathField::Screenshots, window, cx)
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(muted(self.config.djmax_screenshots.display().to_string()));
+            }
+            if let Some(status) = self.data.status.get(&source) {
+                item = item.child(muted(format!(
+                    "取り込み済み  {} 件 / 譜面情報  {} 件",
+                    status.records, status.charts
+                )));
+                if let Some(error) = &status.error {
+                    item = item.child(div().text_color(rgb(0xffa99e)).child(error.clone()));
+                }
+                item = item.children(status.notices.iter().cloned().map(muted));
+            }
+            body = body.child(item);
+        }
+        if self.config != self.saved {
+            body = body.child(row().child(
+                button("save", 0, "設定を保存して再読み込み", true).on_click(cx.listener(
+                    |state, _, _, cx| {
+                        state.loading = state
+                            .commands
+                            .send(Command::Configure(Box::new(state.config.clone())))
+                            .is_ok();
+                        if state.loading {
+                            state.saved = state.config.clone();
+                        }
+                        cx.notify();
+                    },
+                )),
+            ));
+        }
+        body
+    }
+}
+
+impl Render for Dashboard {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let description = match self.tab {
+            Tab::Review => "ゲームを閉じると、日本時間の当日分を更新します。",
+            Tab::History => "保存されたプレー、自己ベスト、記録更新",
+            Tab::Stats => "譜面ごとの自己ベストを平均し、最高ランプの分布を表示します。",
+            Tab::Settings => "ゲームの保存先と取り込み状況",
+        };
+        let mut content = column().gap_5().w_full().max_w(px(1320.)).child(
+            column()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(px(32.))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(self.tab.title()),
+                )
+                .child(muted(description)),
+        );
+        if let Some(error) = self.ui_error.as_ref().or(self.data.error.as_ref()) {
+            content = content.child(panel().p_3().text_color(rgb(0xffa99e)).child(error.clone()));
+        }
+        content = content.child(match self.tab {
+            Tab::Review => self.review(cx),
+            Tab::History => self.history(cx),
+            Tab::Stats => self.statistics(cx),
+            Tab::Settings => self.settings(cx),
+        });
+        div()
+            .flex()
+            .size_full()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .font_family("Yu Gothic UI")
+            .text_size(px(15.))
+            .child(self.sidebar(cx))
+            .child(
+                div()
+                    .id(self.tab.title())
+                    .h_full()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_y_scroll()
+                    .px_7()
+                    .py_6()
+                    .child(content),
+            )
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PathField {
+    Game(Source),
+    Screenshots,
+}
+
+impl PathField {
+    fn path(self, config: &Config) -> &PathBuf {
+        match self {
+            Self::Game(Source::Bmz) => &config.bmz,
+            Self::Game(Source::Beatoraja) => &config.beatoraja,
+            Self::Game(Source::Ksm) => &config.ksm,
+            Self::Game(Source::Osu) => &config.osu,
+            Self::Game(Source::Djmax) => &config.djmax,
+            Self::Game(Source::Rizu) => &config.rizu,
+            Self::Screenshots => &config.djmax_screenshots,
+        }
+    }
+
+    fn set(self, config: &mut Config, path: PathBuf) {
+        match self {
+            Self::Game(Source::Bmz) => config.bmz = path,
+            Self::Game(Source::Beatoraja) => config.beatoraja = path,
+            Self::Game(Source::Ksm) => config.ksm = path,
+            Self::Game(Source::Osu) => config.osu = path,
+            Self::Game(Source::Djmax) => config.djmax = path,
+            Self::Game(Source::Rizu) => config.rizu = path,
+            Self::Screenshots => config.djmax_screenshots = path,
+        }
+    }
+}
+
+fn pick_path(field: PathField, window: &Window, cx: &mut Context<Dashboard>) {
+    let result = cx.prompt_for_paths(PathPromptOptions {
+        files: false,
+        directories: true,
+        multiple: false,
+        prompt: Some("フォルダーを選択".into()),
+    });
+    cx.spawn_in(window, async move |this, cx| {
+        if let Ok(result) = result.await {
+            let _ = this.update_in(cx, |state, _, cx| {
+                match result {
+                    Ok(Some(paths)) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            field.set(&mut state.config, path);
+                            state.ui_error = None;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        state.ui_error =
+                            Some(format!("フォルダーを選択できませんでした。{error:#}"))
+                    }
+                }
+                cx.notify();
+            });
+        }
+    })
+    .detach();
+}
+
+fn profiles(config: &Config, source: Source) -> Option<Vec<String>> {
+    let root = match source {
+        Source::Bmz => {
+            let portable = config.bmz.join("profiles");
+            if portable.is_dir() {
+                portable
+            } else {
+                PathBuf::from(std::env::var_os("APPDATA")?)
+                    .join("BMZ Player")
+                    .join("profiles")
+            }
+        }
+        Source::Beatoraja => config.beatoraja.join("player"),
+        Source::Ksm => config.ksm.join("score"),
+        _ => return None,
+    };
+    let mut names = std::fs::read_dir(root)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect::<Vec<_>>();
+    names.sort();
+    (!names.is_empty()).then_some(names)
+}
+
+fn pagination(page: usize, pages: usize, charts: bool, cx: &mut Context<Dashboard>) -> Div {
+    let mut controls = row().gap_2();
+    if pages <= 1 {
+        return controls;
+    }
+    let id = if charts { "chart-pages" } else { "play-pages" };
+    if page > 0 {
+        controls = controls.child(button(id, 0, "前のページ", false).on_click(cx.listener(
+            move |state, _, _, cx| {
+                if charts {
+                    state.chart_page = page - 1;
+                } else {
+                    state.page = page - 1;
+                }
+                cx.notify();
+            },
+        )));
+    }
+    controls = controls.child(muted(format!("{} / {} ページ", page + 1, pages)));
+    if page + 1 < pages {
+        controls = controls.child(button(id, 1, "次のページ", false).on_click(cx.listener(
+            move |state, _, _, cx| {
+                if charts {
+                    state.chart_page = page + 1;
+                } else {
+                    state.page = page + 1;
+                }
+                cx.notify();
+            },
+        )));
+    }
+    controls
+}
+
+fn column() -> Div {
+    div().flex().flex_col()
+}
+
+fn row() -> Div {
+    div().flex().items_center()
+}
+
+fn panel() -> Div {
+    column()
+        .bg(rgb(PANEL))
+        .rounded_lg()
+        .border_1()
+        .border_color(rgb(LINE))
+        .overflow_hidden()
+}
+
+fn muted(label: impl Into<gpui::SharedString>) -> Div {
+    div()
+        .text_color(rgb(MUTED))
+        .text_size(px(13.))
+        .child(label.into())
+}
+
+fn button(
+    group: &'static str,
+    index: usize,
+    label: impl Into<gpui::SharedString>,
+    active: bool,
+) -> Stateful<Div> {
+    div()
+        .id((group, index))
+        .cursor_pointer()
+        .rounded_md()
+        .border_1()
+        .border_color(rgb(if active { ACCENT } else { LINE }))
+        .bg(rgb(if active { 0x243b38 } else { PANEL }))
+        .text_color(rgb(if active { ACCENT } else { TEXT }))
+        .px_3()
+        .py_2()
+        .text_size(px(13.))
+        .hover(|element| element.bg(rgb(LINE)))
+        .child(label.into())
+}
+
+fn lamp_color(rank: i32) -> u32 {
+    match rank {
+        -2 => 0x3a4353,
+        -1 => 0x626c83,
+        0 => 0x868b9b,
+        1 => 0xe18791,
+        2 => 0xa87ddd,
+        3 => 0x72acbf,
+        4 => 0x73c69c,
+        5 => 0x6f94db,
+        6 => 0xdd875e,
+        7 => 0xe2af68,
+        _ => 0xf5dc9c,
+    }
+}

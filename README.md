@@ -1,0 +1,36 @@
+# RhythStats
+
+Rust と GPUI で作った Windows 用の音楽ゲーム記録ビューアです。
+
+## 使い方
+
+1. `rhythstats.exe` を起動します。指定のゲームフォルダーは入力済みです。取り込み件数やエラーは「設定」で確認できます。
+2. RhythStats を起動したままゲームをプレーします。ゲームを閉じると自動で再読み込みし、日本時間の当日分を「日次振り返り」に表示します。同じ日に再度プレーすると、同じ日付に反映されます。
+3. 「プレー履歴」でゲーム別の記録を確認できます。「難易度別統計」では、ゲーム・難易度表・モードを選び、各譜面の自己ベストの平均と最高ランプの分布を確認できます。難易度の行を選ぶと譜面ごとの内訳が表示されます。
+
+平均はスコアがある譜面を対象にします。ランプ分布では、表に掲載されている未記録の譜面も確認できます。BMS は両プレイヤーの表示と、プレイヤーごとの表示を切り替えられます。記録と設定は既定で `%LOCALAPPDATA%\RhythStats` に保存されます。
+
+| ゲーム | 読み取り内容 |
+| --- | --- |
+| BMZ Player | プレー履歴、ベストスコア・ランプ、登録済みの難易度表。移行済みベストはプレー回数に含めません。 |
+| beatoraja / LR2oraja | スコア、スコアログ、プレー時のデータログ、難易度表キャッシュ。旧形式では同一譜面・モードの最後のプレーだけが残るため、全試行の復元はできません。監視中に取得した記録は RhythStats に蓄積されます。 |
+| K-Shoot MANIA | ゲーム内レベルと OS/US v5 難易度表。累積ベストを保存する `.ksc` を読み取り、監視中に検出したベスト更新を振り返りに表示します。 |
+| osu! stable | ローカルに保存されたプレーを履歴と振り返りに表示します。設定ではインストール先とその配下の Screenshots フォルダーのどちらも指定できます。 |
+| DJMAX RESPECT V | プレーフォルダーに対応するフォアグラウンドの結果画面と、設定した Steam スクリーンショットを Windows 標準 OCR で読み取ります。キー数と難易度を読み取れた結果を集計します。 |
+| Rizu | `userdata\data.db` の保存済みプレー、難易度、難易度表、クリア結果を取り込み、ゲームの normal score を百分率で表示します。 |
+
+BMS は通常難易度表、発狂BMS、Satellite、Stella、第三期Overjoy、NEW GENERATION、第2通常・第2発狂、Solar、Supernova などの登録済みの表に対応しています。プレイヤー側で新しい表を取得した場合は「再読み込み」で反映できます。 [Satellite](https://stellabms.xyz/sl/table.html) · [Stella](https://stellabms.xyz/st/table.html) · [NEW GENERATION](https://rattoto10.jounin.jp/)
+
+K-Shoot MANIA の難易度表は指定の v5 を同梱しています。同名曲や差分があり、一意に特定できないスコアはゲーム内難易度で確認できます。 [発狂KSM OS/US 難易度表](https://docs.google.com/spreadsheets/d/13KWwfk0_gyNdVad-8Bhy7F1r2mYRSykh9vC0qx6fSkM/edit#gid=144278610)
+
+DJMAX のライブ取り込みでは結果画面を数秒間表示してください。認識できなかった場合は Steam スクリーンショットから取り込めます。
+
+## ビルド
+
+Windows の MSVC 向け Rust stable、Visual Studio の C++ ツールチェーンと Windows SDK が必要です。
+
+```powershell
+cargo build --locked --release
+cargo test --locked
+cargo run --locked -- --check-imports
+```
