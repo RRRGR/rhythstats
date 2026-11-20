@@ -227,8 +227,13 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
                 score,
                 max_score,
                 accuracy,
+                // A stored full combo or perfect proves a minimum of zero errors.
+                misses: (matches!(clear, 2 | 3) && lamp.is_some()).then_some(0),
                 lamp,
                 kind: Kind::Snapshot,
+                options: options.to_owned(),
+                bmz_rule: None,
+                bmz_input: None,
             };
             if (0..=10_000_000).contains(&score) {
                 out.plays.push(common(

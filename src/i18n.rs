@@ -1,0 +1,208 @@
+use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum Language {
+    #[default]
+    Ja,
+    En,
+    Ko,
+    ZhHans,
+    YueHant,
+    Sv,
+}
+
+impl Language {
+    pub const ALL: [Self; 6] = [
+        Self::Ja,
+        Self::En,
+        Self::Ko,
+        Self::ZhHans,
+        Self::YueHant,
+        Self::Sv,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ja => "日本語",
+            Self::En => "English",
+            Self::Ko => "한국어",
+            Self::ZhHans => "简体中文",
+            Self::YueHant => "廣東話（香港）",
+            Self::Sv => "Svenska",
+        }
+    }
+
+    pub fn font(self) -> &'static str {
+        match self {
+            Self::Ja => "Yu Gothic UI",
+            Self::Ko => "Malgun Gothic",
+            Self::ZhHans => "Microsoft YaHei UI",
+            Self::YueHant => "Microsoft JhengHei UI",
+            Self::En | Self::Sv => "Segoe UI",
+        }
+    }
+
+    /// Translate a Japanese catalog key, preserving unknown strings such as chart titles.
+    pub fn text<'a>(self, japanese: &'a str) -> &'a str {
+        if self == Self::Ja {
+            return japanese;
+        }
+        let index = match self {
+            Self::Ja => unreachable!(),
+            Self::En => 0,
+            Self::Ko => 1,
+            Self::ZhHans => 2,
+            Self::YueHant => 3,
+            Self::Sv => 4,
+        };
+        CATALOG
+            .iter()
+            .find(|(key, _)| *key == japanese)
+            .map_or(japanese, |(_, translations)| translations[index])
+    }
+
+    pub fn format(self, key: &str, params: &[(&str, &str)]) -> String {
+        let mut result = self.text(key).to_owned();
+        for (name, value) in params {
+            result = result.replace(&format!("{{{name}}}"), value);
+        }
+        result
+    }
+
+    pub fn notice(self, text: &str) -> Cow<'_, str> {
+        if self == Self::Ja {
+            return Cow::Borrowed(text);
+        }
+        const UNMATCHED: &str = " 件のスコアファイルは OS/US v5 の譜面に一意に対応付けられなかったため、別譜面として扱います。";
+        if let Some(count) = text.strip_suffix(UNMATCHED) {
+            return Cow::Owned(self.format(
+                "{count} 件の KSM スコアファイルを別譜面として扱います。",
+                &[("count", count)],
+            ));
+        }
+        if let Some((bad, remaining)) = text
+            .strip_prefix("K-Shoot MANIA: 不正な値 ")
+            .and_then(|value| value.split_once(" 件、読み取れないファイルまたはフォルダー "))
+        {
+            let unreadable = remaining.trim_end_matches(" 件をスキップしました。");
+            return Cow::Owned(self.format(
+                "KSM の不正な値 {bad} 件と読み取りエラー {unreadable} 件をスキップしました。",
+                &[("bad", bad), ("unreadable", unreadable)],
+            ));
+        }
+        for (prefix, key) in [
+            (
+                "譜面名を取得できません: ",
+                "譜面名を取得できません: {error}",
+            ),
+            (
+                "DJMAX Windows OCR unavailable: ",
+                "DJMAX の Windows OCR を使用できません: {error}",
+            ),
+            ("読み込み: ", "読み込み: {error}"),
+            ("保存先: ", "保存先: {error}"),
+        ] {
+            if let Some(details) = text.strip_prefix(prefix) {
+                return Cow::Owned(self.format(key, &[("error", details)]));
+            }
+        }
+        Cow::Borrowed(self.text(text))
+    }
+}
+
+// Columns: English, Korean, Simplified Chinese, Traditional Chinese (Hong Kong), Swedish.
+const CATALOG: &[(&str, [&str; 5])] = &[
+    ("KSM のミス数は、フルコンボとパーフェクトを記録した譜面が対象です。", [
+        "KSM miss statistics cover charts with a full combo or perfect result.",
+        "KSM 미스 통계는 풀 콤보 또는 퍼펙트 기록이 있는 채보를 대상으로 합니다.",
+        "KSM 的失误统计涵盖有全连或完美成绩的谱面。",
+        "KSM 嘅失誤統計包括有全連或者完美紀錄嘅譜面。",
+        "KSM:s missstatistik gäller banor med full combo eller perfekt resultat.",
+    ]),
+    ("{count} 譜面", ["{count} charts", "채보 {count}개", "{count} 个谱面", "{count} 張譜", "{count} banor"]),
+    ("譜面ごとのベストスコア、最小ミス、最高ランプを集計します。", ["Compare each chart's best score, fewest misses, and best lamp.", "채보별 최고 점수, 최소 미스, 최고 램프를 집계합니다.", "汇总各谱面的最高分、最少失误和最佳通关状态。", "統計每張譜嘅最高分、最少失誤同最佳通關狀態。", "Jämför varje banas bästa poäng, minsta antal missar och bästa lampstatus."]),
+    ("言語、Windows 起動時の動作、ゲームの保存先", ["Language, Windows startup, and game folders", "언어, Windows 시작 동작 및 게임 폴더", "语言、Windows 启动行为和游戏文件夹", "語言、Windows 開機設定同遊戲資料夾", "Språk, Windows-start och spelmappar"]),
+    ("{count} 件の KSM スコアファイルを別譜面として扱います。", ["{count} KSM score files could not be uniquely matched to OS/US v5 and are shown under separate charts.", "OS/US v5에서 일치하는 채보 하나를 찾지 못한 KSM 점수 파일 {count}개는 별도 채보로 표시됩니다.", "{count} 个 KSM 分数文件无法唯一匹配 OS/US v5，作为独立谱面显示。", "有 {count} 個 KSM 成績檔配對唔到唯一嘅 OS/US v5 譜面，會分開顯示。", "{count} KSM-poängfiler kunde inte matchas entydigt mot OS/US v5 och visas under separata banor."]),
+    ("KSM の不正な値 {bad} 件と読み取りエラー {unreadable} 件をスキップしました。", ["Skipped {bad} invalid KSM values and {unreadable} read errors.", "잘못된 KSM 값 {bad}개와 읽기 오류 {unreadable}개를 건너뛰었습니다.", "已跳过 {bad} 个无效 KSM 值和 {unreadable} 个读取错误。", "已略過 {bad} 個無效 KSM 數值同 {unreadable} 個讀取錯誤。", "Hoppade över {bad} ogiltiga KSM-värden och {unreadable} läsfel."]),
+    ("譜面名を取得できません: {error}", ["Could not load chart names: {error}", "채보 이름을 가져올 수 없습니다: {error}", "无法加载谱面名称：{error}", "載入唔到譜面名稱：{error}", "Kunde inte läsa in bannamn: {error}"]),
+    ("DJMAX の Windows OCR を使用できません: {error}", ["Windows OCR is unavailable for DJMAX: {error}", "DJMAX에 Windows OCR을 사용할 수 없습니다: {error}", "DJMAX 无法使用 Windows OCR：{error}", "DJMAX 用唔到 Windows OCR：{error}", "Windows OCR är inte tillgängligt för DJMAX: {error}"]),
+    ("読み込み: {error}", ["Reading: {error}", "읽는 중: {error}", "读取：{error}", "讀取：{error}", "Läser: {error}"]),
+    ("保存先: {error}", ["Storage folder: {error}", "저장 위치: {error}", "存储位置：{error}", "儲存位置：{error}", "Lagringsmapp: {error}"]),
+    ("起動設定を変更できませんでした。{error}", ["Could not change startup settings. {error}", "시작 설정을 변경할 수 없습니다. {error}", "无法更改启动设置。{error}", "無法更改啟動設定。{error}", "Kunde inte ändra startinställningarna. {error}"]),
+    ("キーボード", ["Keyboard", "키보드", "键盘", "鍵盤", "Tangentbord"]),
+    ("コントローラー", ["Controller", "컨트롤러", "控制器", "控制器", "Handkontroll"]),
+    ("ミス", ["Misses", "미스", "失误", "失誤", "Missar"]),
+    ("{count} ミス", ["{count} misses", "{count} 미스", "{count} 次失误", "{count} 次失誤", "{count} missar"]),
+    ("オプション  {options}", ["Options  {options}", "옵션  {options}", "选项  {options}", "選項  {options}", "Alternativ  {options}"]),
+    ("BMZ のローカル履歴をプレーとして取り込みます。移行済みの記録と score_best はベスト記録として扱います。", ["BMZ local history is imported as plays. Migrated records and score_best are treated as personal bests.", "BMZ 로컬 기록을 플레이로 가져옵니다. 이전된 기록과 score_best는 최고 기록으로 처리합니다.", "将 BMZ 本地历史作为游玩记录导入。已迁移的记录和 score_best 作为最佳成绩处理。", "將 BMZ 本機歷史作為遊玩紀錄匯入。已遷移紀錄及 score_best 會視為最佳成績。", "BMZ:s lokala historik importeras som spel. Migrerade resultat och score_best behandlas som personliga rekord."]),
+    ("旧版の scoredatalog には、譜面・モードごとに最後に保存されたプレーが残ります。", ["Legacy scoredatalog retains the last saved play for each chart and mode.", "이전 버전의 scoredatalog에는 채보와 모드별로 마지막으로 저장된 플레이가 남습니다.", "旧版 scoredatalog 保留每个谱面和模式最后保存的游玩记录。", "舊版 scoredatalog 會保留每個譜面及模式最後儲存的遊玩紀錄。", "Äldre scoredatalog behåller det senast sparade spelet per bana och läge."]),
+    ("scoredatalog のプレー、scorelog の記録更新、score.db のベスト記録を読み込みます。", ["Loads plays from scoredatalog, record updates from scorelog, and personal bests from score.db.", "scoredatalog의 플레이, scorelog의 기록 갱신, score.db의 최고 기록을 불러옵니다.", "读取 scoredatalog 的游玩记录、scorelog 的记录更新和 score.db 的最佳成绩。", "讀取 scoredatalog 的遊玩紀錄、scorelog 的紀錄更新及 score.db 的最佳成績。", "Läser in spel från scoredatalog, rekorduppdateringar från scorelog och personliga rekord från score.db."]),
+    ("K-Shoot MANIA の .ksc は設定別の累積ベスト記録です。スコアとランプは別々の日付不明の記録として扱い、累積回数から個別プレーを生成しません。診断ログはプレー履歴ではありません。", ["K-Shoot MANIA .ksc files contain cumulative bests per setting. Scores and lamps are separate undated records; individual plays are not inferred from counts. Diagnostic logs are not play history.", "K-Shoot MANIA의 .ksc는 설정별 누적 최고 기록입니다. 점수와 램프는 날짜를 알 수 없는 별도 기록으로 처리하며, 누적 횟수로 개별 플레이를 생성하지 않습니다. 진단 로그는 플레이 기록이 아닙니다.", "K-Shoot MANIA 的 .ksc 文件包含各设置的累计最佳成绩。分数和通关状态作为日期未知的独立记录处理，不根据累计次数生成单次游玩。诊断日志不是游玩历史。", "K-Shoot MANIA 的 .ksc 檔案包含各設定的累積最佳成績。分數及通關狀態會作為日期不明的獨立紀錄處理，不會根據累積次數產生個別遊玩紀錄。診斷日誌並非遊玩歷史。", "K-Shoot MANIA:s .ksc-filer innehåller ackumulerade rekord per inställning. Poäng och lampstatus behandlas som separata odaterade resultat; enskilda spel skapas inte från antalet. Diagnostikloggar är inte spelhistorik."]),
+    ("Rizu のプレー履歴を読み込みます。精度は Rizu の normal score を百分率に換算した値です。", ["Loads Rizu play history. Accuracy is its normal score converted to a percentage.", "Rizu 플레이 기록을 불러옵니다. 정확도는 Rizu의 normal score를 백분율로 변환한 값입니다.", "读取 Rizu 游玩历史。准确率由 Rizu 的 normal score 换算为百分比。", "讀取 Rizu 遊玩歷史。準確度由 Rizu 的 normal score 換算為百分比。", "Läser in Rizus spelhistorik. Träffsäkerheten är normal score omräknat till procent."]),
+    ("stable がローカルに保存したスコアを表示します。途中終了など、保存対象外のプレーは取得できません。", ["Shows scores saved locally by stable. Unsaved plays, such as those quit early, cannot be retrieved.", "stable이 로컬에 저장한 점수를 표시합니다. 중도 종료 등으로 저장되지 않은 플레이는 가져올 수 없습니다.", "显示 stable 保存在本地的分数。无法获取中途退出等未保存的游玩记录。", "顯示 stable 儲存在本機的分數。無法取得中途結束等未儲存的遊玩紀錄。", "Visar poäng som stable har sparat lokalt. Osparade spel, till exempel avbrutna spel, kan inte hämtas."]),
+    ("日次振り返り", ["Daily review", "일일 돌아보기", "每日回顾", "每日回顧", "Daglig översikt"]),
+    ("プレー履歴", ["Play history", "플레이 기록", "游玩记录", "遊玩紀錄", "Spelhistorik"]),
+    ("難易度別統計", ["Difficulty statistics", "난이도별 통계", "难度统计", "難度統計", "Statistik per svårighetsgrad"]),
+    ("設定", ["Settings", "설정", "设置", "設定", "Inställningar"]),
+    ("読み込み中", ["Loading", "불러오는 중", "正在加载", "載入中", "Läser in"]),
+    ("ゲームを監視中", ["Monitoring games", "게임 감시 중", "正在监测游戏", "正在監察遊戲", "Övervakar spel"]),
+    ("プレーを検出中", ["Detecting play", "플레이 감지 중", "正在检测游玩", "正在偵測遊玩", "Registrerar spel"]),
+    ("再読み込み", ["Reload", "다시 불러오기", "重新加载", "重新載入", "Läs in igen"]),
+    ("前日", ["Previous day", "이전 날", "前一天", "前一天", "Föregående dag"]),
+    ("翌日", ["Next day", "다음 날", "后一天", "後一天", "Nästa dag"]),
+    ("今日", ["Today", "오늘", "今天", "今日", "I dag"]),
+    ("前回の記録  {date}", ["Previous record  {date}", "이전 기록  {date}", "上次记录  {date}", "上次紀錄  {date}", "Föregående resultat  {date}"]),
+    ("保存されたプレー", ["Saved plays", "저장된 플레이", "已保存的游玩", "已儲存的遊玩", "Sparade spel"]),
+    ("記録更新ログ", ["Record updates", "기록 갱신", "记录更新", "紀錄更新", "Rekorduppdateringar"]),
+    ("履歴上の初プレー譜面", ["First plays in history", "기록상 첫 플레이 채보", "历史首次游玩的谱面", "紀錄中首次遊玩的譜面", "Första spelade banor i historiken"]),
+    ("スコア更新譜面", ["Charts with improved scores", "점수 갱신 채보", "分数提升的谱面", "分數提升的譜面", "Banor med förbättrad poäng"]),
+    ("ランプ更新譜面", ["Charts with improved lamps", "클리어 램프 갱신 채보", "通关状态提升的谱面", "通關狀態提升的譜面", "Banor med förbättrad lampstatus"]),
+    ("プレーのみ", ["Plays only", "플레이만", "仅游玩", "只顯示遊玩", "Endast spel"]),
+    ("{count} 件", ["{count} records", "{count}건", "{count} 条", "{count} 項", "{count} poster"]),
+    ("ゲームの記録を読み込んでいます。", ["Loading game records.", "게임 기록을 불러오는 중입니다.", "正在加载游戏记录。", "正在載入遊戲紀錄。", "Läser in speldata."]),
+    ("該当するプレー・記録更新はありません。", ["No matching plays or record updates.", "일치하는 플레이 또는 기록 갱신이 없습니다.", "没有符合条件的游玩或记录更新。", "沒有符合條件的遊玩或紀錄更新。", "Inga matchande spel eller rekorduppdateringar."]),
+    ("ゲーム内難易度", ["In-game difficulty", "게임 내 난이도", "游戏内难度", "遊戲內難度", "Svårighetsgrad i spelet"]),
+    ("難易度表", ["Difficulty table", "난이도표", "难度表", "難度表", "Svårighetstabell"]),
+    ("全モード", ["All modes", "모든 모드", "所有模式", "所有模式", "Alla lägen"]),
+    ("この条件で集計できる譜面はありません。", ["No charts match these filters.", "이 조건에 맞는 채보가 없습니다.", "没有符合条件的谱面。", "沒有符合條件的譜面。", "Inga banor matchar filtren."]),
+    ("難易度", ["Difficulty", "난이도", "难度", "難度", "Svårighetsgrad"]),
+    ("平均ベスト", ["Average best", "평균 최고 기록", "平均最佳成绩", "平均最佳成績", "Genomsnittligt bästa resultat"]),
+    ("最高ランプの分布", ["Best lamp distribution", "최고 램프 분포", "最佳通关状态分布", "最佳通關狀態分佈", "Fördelning av bästa lampstatus"]),
+    ("ランプ不明", ["Unknown lamp", "램프 알 수 없음", "通关状态未知", "通關狀態不明", "Okänd lampstatus"]),
+    ("未記録", ["Not recorded", "기록 없음", "无记录", "未有紀錄", "Ej registrerad"]),
+    ("前の難易度ページ", ["Previous difficulty page", "이전 난이도 페이지", "上一难度页", "上一難度頁", "Föregående svårighetssida"]),
+    ("次の難易度ページ", ["Next difficulty page", "다음 난이도 페이지", "下一难度页", "下一難度頁", "Nästa svårighetssida"]),
+    ("前のページ", ["Previous page", "이전 페이지", "上一页", "上一頁", "Föregående sida"]),
+    ("次のページ", ["Next page", "다음 페이지", "下一页", "下一頁", "Nästa sida"]),
+    ("{page} / {pages} ページ", ["Page {page} / {pages}", "{page} / {pages} 페이지", "第 {page} / {pages} 页", "第 {page} / {pages} 頁", "Sida {page} / {pages}"]),
+    ("フォルダーを選択", ["Choose folder", "폴더 선택", "选择文件夹", "選擇資料夾", "Välj mapp"]),
+    ("プロフィール", ["Profile", "프로필", "配置文件", "個人檔案", "Profil"]),
+    ("結果画面 OCR オン", ["Result screen OCR on", "결과 화면 OCR 켜짐", "成绩画面 OCR 已开启", "成績畫面 OCR 已開啟", "OCR för resultatskärm på"]),
+    ("結果画面 OCR オフ", ["Result screen OCR off", "결과 화면 OCR 꺼짐", "成绩画面 OCR 已关闭", "成績畫面 OCR 已關閉", "OCR för resultatskärm av"]),
+    ("Steam スクリーンショットのフォルダー", ["Steam screenshots folder", "Steam 스크린샷 폴더", "Steam 截图文件夹", "Steam 螢幕截圖資料夾", "Mapp för Steam-skärmbilder"]),
+    ("取り込み済み  {plays} 件 / 譜面情報  {charts} 件", ["Imported: {plays} / Charts: {charts}", "가져온 기록: {plays}건 / 채보: {charts}개", "已导入 {plays} 条 / 谱面 {charts} 个", "已匯入 {plays} 項 / 譜面 {charts} 個", "Importerade: {plays} / Banor: {charts}"]),
+    ("設定を保存して再読み込み", ["Save settings and reload", "설정 저장 후 다시 불러오기", "保存设置并重新加载", "儲存設定並重新載入", "Spara inställningar och läs in igen"]),
+    ("ゲームを閉じると、日本時間の当日分を更新します。", ["Closing a game updates today's records in Japan time.", "게임을 종료하면 일본 시간 기준 오늘의 기록이 갱신됩니다.", "关闭游戏后更新日本时间当日的记录。", "關閉遊戲後會更新日本時間當日的紀錄。", "När spelet stängs uppdateras dagens resultat enligt japansk tid."]),
+    ("保存されたプレー、自己ベスト、記録更新", ["Saved plays, personal bests, and record updates", "저장된 플레이, 최고 기록 및 기록 갱신", "已保存的游玩、个人最佳及记录更新", "已儲存的遊玩、個人最佳及紀錄更新", "Sparade spel, personliga rekord och rekorduppdateringar"]),
+    ("譜面ごとの自己ベストを平均し、最高ランプの分布を表示します。", ["Average personal bests per chart and show the distribution of best lamps.", "채보별 최고 기록의 평균과 최고 램프 분포를 표시합니다.", "显示各谱面个人最佳成绩的平均值及最佳通关状态分布。", "顯示各譜面個人最佳成績的平均值及最佳通關狀態分佈。", "Visar genomsnittet av personliga rekord per bana och fördelningen av bästa lampstatus."]),
+    ("ゲームの保存先と取り込み状況", ["Game folders and import status", "게임 저장 위치 및 가져오기 현황", "游戏文件夹及导入状态", "遊戲資料夾及匯入狀態", "Spelmappar och importstatus"]),
+    ("フォルダーを選択できませんでした。{error}", ["Could not select folder. {error}", "폴더를 선택할 수 없습니다. {error}", "无法选择文件夹。{error}", "無法選擇資料夾。{error}", "Kunde inte välja mapp. {error}"]),
+    ("設定を保存できません: {error}", ["Could not save settings: {error}", "설정을 저장할 수 없습니다: {error}", "无法保存设置：{error}", "無法儲存設定：{error}", "Kunde inte spara inställningarna: {error}"]),
+    ("全ゲーム", ["All games", "모든 게임", "所有游戏", "所有遊戲", "Alla spel"]),
+    ("BMS 両プレイヤー", ["Both BMS players", "두 BMS 플레이어", "两个 BMS 播放器", "兩個 BMS 播放器", "Båda BMS-spelarna"]),
+    ("難易度不明", ["Unknown difficulty", "난이도 알 수 없음", "难度未知", "難度不明", "Okänd svårighetsgrad"]),
+    ("プレー", ["Play", "플레이", "游玩", "遊玩", "Spel"]),
+    ("ベスト記録", ["Personal best", "최고 기록", "最佳成绩", "最佳成績", "Personligt rekord"]),
+    ("記録更新", ["Record update", "기록 갱신", "记录更新", "紀錄更新", "Rekorduppdatering"]),
+    ("言語", ["Language", "언어", "语言", "語言", "Språk"]),
+    ("Windows 起動時に起動", ["Start with Windows", "Windows 시작 시 실행", "随 Windows 启动", "隨 Windows 啟動", "Starta med Windows"]),
+    ("BMZ のルール", ["BMZ rule", "BMZ 규칙", "BMZ 规则", "BMZ 規則", "BMZ-regel"]),
+    ("入力方式", ["Input method", "입력 방식", "输入方式", "輸入方式", "Inmatningsmetod"]),
+    ("すべて", ["All", "전체", "全部", "全部", "Alla"]),
+    ("平均最小ミス", ["Average minimum misses", "평균 최소 미스", "平均最少失误", "平均最少失誤", "Genomsnittligt minsta antal missar"]),
+    ("最小ミス", ["Minimum misses", "최소 미스", "最少失误", "最少失誤", "Minsta antal missar"]),
+    ("オプション", ["Options", "옵션", "选项", "選項", "Alternativ"]),
+    ("記録あり", ["Recorded", "기록 있음", "有记录", "有紀錄", "Registrerad"]),
+    ("不明", ["Unknown", "알 수 없음", "未知", "不明", "Okänd"]),
+];

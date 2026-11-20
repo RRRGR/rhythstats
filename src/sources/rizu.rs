@@ -1,5 +1,5 @@
 use super::open_sqlite;
-use crate::model::{Chart, Import, Kind, Lamp, Play, Source};
+use crate::model::{Import, Kind, Lamp, Play, Source};
 use anyhow::Result;
 use std::{collections::HashMap, path::Path};
 
@@ -44,7 +44,12 @@ pub fn read(root: &Path) -> Result<Import> {
     let db = open_sqlite(&path)?;
     let mut out = Import::default();
     let mut metadata = HashMap::new();
-    let mut q = db.prepare("SELECT hash, `index`, coalesce(title,''), coalesce(artist,''), coalesce(inputmode,''), coalesce(name,''), level FROM chartmetas")?;
+    let mut q = db.prepare(
+        "SELECT m.hash, m.`index`, coalesce(m.title,''), coalesce(m.artist,''),
+                coalesce(m.inputmode,''), coalesce(m.name,''), m.level
+         FROM (SELECT DISTINCT hash, `index` FROM chartplays) p
+         JOIN chartmetas m ON m.hash=p.hash AND m.`index`=p.`index`",
+    )?;
     for row in q.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -67,38 +72,7 @@ pub fn read(root: &Path) -> Result<Import> {
             mode,
             level,
         };
-        out.charts.push(Chart {
-            source: Source::Rizu,
-            id: id.clone(),
-            title: m.title.clone(),
-            artist: m.artist.clone(),
-            mode: m.mode.clone(),
-            level: m.level.clone(),
-            table: String::new(),
-        });
         metadata.insert(id, m);
-    }
-    let mut q = db.prepare("SELECT d.hash,d.`index`,t.name,d.level FROM difftable_chartmetas d JOIN difftables t ON t.id=d.difftable_id WHERE d.is_deleted=0")?;
-    for row in q.query_map([], |r| {
-        Ok((
-            r.get::<_, String>(0)?,
-            r.get::<_, i64>(1)?,
-            r.get::<_, String>(2)?,
-            r.get::<_, f64>(3)?,
-        ))
-    })? {
-        let (hash, index, table, level) = row?;
-        let id = chart_id(&hash, index);
-        let m = metadata.get(&id).cloned().unwrap_or_default();
-        out.charts.push(Chart {
-            source: Source::Rizu,
-            id,
-            title: m.title,
-            artist: m.artist,
-            mode: m.mode,
-            level: level.to_string(),
-            table,
-        });
     }
     let mut q = db.prepare("SELECT id,hash,`index`,created_at,accuracy,pass,compute_state,user_id,rate,mode,modifiers,nearest,tap_only,timings,subtimings,healths,custom,`const`,rate_type FROM chartplays")?;
     for row in q.query_map([], |r| {
@@ -157,6 +131,9 @@ pub fn read(root: &Path) -> Result<Import> {
             accuracy: if valid { normalized_accuracy(sigma) } else { None },
             lamp: valid.then(|| Lamp { rank: if pass != 0 { 1 } else { 0 }, name: if pass != 0 { "Passed" } else { "Failed" }.into() }),
             kind: Kind::Attempt,
+            misses: None,
+            options: format!("rate {rate} / mode {mode} / {modifiers} / nearest {nearest} / tap {tap} / timings {timings:?} / subtimings {subtimings:?} / healths {healths:?} / custom {custom} / const {constant} / rate type {rate_type}"),
+            bmz_rule: None, bmz_input: None,
         });
     }
     out.notices.push(

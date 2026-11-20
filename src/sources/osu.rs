@@ -124,6 +124,27 @@ fn maps(bytes: &[u8]) -> Result<(HashMap<&str, Beatmap<'_>>, &str)> {
     Ok((result, player))
 }
 
+fn mods_text(mods: i32) -> String {
+    let names = [
+        "NF", "EZ", "TD", "HD", "HR", "SD", "DT", "RX", "HT", "NC", "FL", "AT", "SO", "AP", "PF",
+        "4K", "5K", "6K", "7K", "8K", "FI", "RD", "CN", "TP", "9K", "CO", "1K", "3K", "2K", "V2",
+        "MR",
+    ];
+    let mut result = Vec::new();
+    for (bit, name) in names.iter().enumerate() {
+        if mods & (1 << bit) != 0
+            && !(bit == 6 && mods & (1 << 9) != 0)
+            && !(bit == 5 && mods & (1 << 14) != 0)
+        {
+            result.push(*name);
+        }
+    }
+    if result.is_empty() {
+        "NM".into()
+    } else {
+        result.join(" ")
+    }
+}
 fn scores(bytes: &[u8], maps: &HashMap<&str, Beatmap<'_>>, player: &str) -> Result<Vec<Play>> {
     let mut r = Reader(bytes);
     r.int()?;
@@ -212,6 +233,10 @@ fn scores(bytes: &[u8], maps: &HashMap<&str, Beatmap<'_>>, player: &str) -> Resu
                 accuracy: (possible > 0.0).then_some(earned * 100.0 / possible),
                 lamp: None,
                 kind: Kind::Attempt,
+                misses: None,
+                options: mods_text(mods),
+                bmz_rule: None,
+                bmz_input: None,
             });
         }
     }

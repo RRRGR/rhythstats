@@ -30,6 +30,7 @@ pub struct Data {
     pub running: BTreeSet<Source>,
     pub review: bool,
     pub error: Option<String>,
+    pub saved_config: Option<Config>,
 }
 
 #[derive(Clone, Default)]
@@ -172,6 +173,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
     let mut last_full_scan = None::<Instant>;
     let mut next_scan = true;
     let mut config_error = None;
+    let mut saved_config = None;
     let mut cached_plays = Arc::<[Play]>::default();
     let mut cached_charts = Arc::<[Chart]>::default();
     loop {
@@ -260,6 +262,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                 running: running.clone(),
                 review,
                 error: config_error.clone(),
+                saved_config: saved_config.take(),
             };
             if output.send(data).is_err() {
                 break;
@@ -270,12 +273,21 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
         match commands.recv_timeout(Duration::from_secs(2)) {
             Ok(Command::Refresh) => next_scan = true,
             Ok(Command::Configure(new_config)) => {
-                config_error = save_config(&new_config)
-                    .err()
-                    .map(|error| format!("設定を保存できません: {error:#}"));
-                config = *new_config;
-                tracker = djmax::Tracker::default();
-                pending_review.clear();
+                match save_config(&new_config) {
+                    Ok(()) => {
+                        config_error = None;
+                        saved_config = Some((*new_config).clone());
+                        config = *new_config;
+                        tracker = djmax::Tracker::default();
+                        pending_review.clear();
+                    }
+                    Err(error) => {
+                        config_error = Some(new_config.language.format(
+                            "設定を保存できません: {error}",
+                            &[("error", &format!("{error:#}"))],
+                        ));
+                    }
+                }
                 next_scan = true;
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -307,6 +319,16 @@ pub fn check_imports() -> Result<()> {
                     .iter()
                     .filter(|play| !play.artist.is_empty())
                     .count();
+                let misses = import
+                    .plays
+                    .iter()
+                    .filter(|play| play.misses.is_some())
+                    .count();
+                let options = import
+                    .plays
+                    .iter()
+                    .filter(|play| !play.options.is_empty())
+                    .count();
                 let tables = import
                     .charts
                     .iter()
@@ -314,13 +336,15 @@ pub fn check_imports() -> Result<()> {
                     .map(|chart| chart.table.as_str())
                     .collect::<BTreeSet<_>>();
                 println!(
-                    "{}: {} records, {} attempts, {} updates, {} named, {} chart entries",
+                    "{}: {} records, {} attempts, {} updates, {} named, {} chart entries, {} with misses, {} with options",
                     source.label(),
                     import.plays.len(),
                     attempts,
                     updates,
                     named,
-                    import.charts.len()
+                    import.charts.len(),
+                    misses,
+                    options
                 );
                 if !tables.is_empty() {
                     println!("  {}", tables.into_iter().collect::<Vec<_>>().join(", "));

@@ -1,4 +1,4 @@
-use crate::model::{Chart, Lamp, Play, Source};
+use crate::model::{BmzInput, BmzRule, Chart, Lamp, Play, Source};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -32,9 +32,13 @@ impl Filter {
             .chain(
                 Source::ALL
                     .into_iter()
-                    .filter(move |source| !statistics || *source != Source::Osu)
+                    .filter(move |source| !statistics || Self::supports_stats(*source))
                     .map(Self::Game),
             )
+    }
+
+    fn supports_stats(source: Source) -> bool {
+        !matches!(source, Source::Osu | Source::Rizu)
     }
 
     pub fn metric(self, value: f64) -> String {
@@ -46,11 +50,27 @@ impl Filter {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct BmzFilter {
+    pub rule: Option<BmzRule>,
+    pub input: Option<BmzInput>,
+}
+
+impl BmzFilter {
+    pub fn matches(self, filter: Filter, play: &Play) -> bool {
+        filter.matches(play.source)
+            && (filter != Filter::Game(Source::Bmz)
+                || (self.rule.is_none_or(|rule| play.bmz_rule == Some(rule))
+                    && self.input.is_none_or(|input| play.bmz_input == Some(input))))
+    }
+}
+
 #[derive(Default)]
 pub struct Best<'a> {
     pub title: &'a str,
     pub artist: &'a str,
     pub score: Option<f64>,
+    pub misses: Option<i64>,
     pub lamp: Option<&'a Lamp>,
     pub played: bool,
 }
@@ -59,6 +79,8 @@ pub struct Difficulty<'a> {
     pub level: String,
     pub charts: Vec<Best<'a>>,
     pub average: Option<f64>,
+    pub average_min_misses: Option<f64>,
+    pub miss_charts: usize,
     pub lamps: BTreeMap<(i32, &'a str), usize>,
 }
 
@@ -66,13 +88,15 @@ pub fn difficulties<'a>(
     charts: &'a [Chart],
     plays: &'a [Play],
     filter: Filter,
+    bmz: BmzFilter,
     table: &str,
     mode: &str,
 ) -> Vec<Difficulty<'a>> {
     let mut groups = BTreeMap::<String, BTreeMap<&str, Best<'_>>>::new();
     let mut chart_levels = HashMap::<&str, BTreeSet<&str>>::new();
     for chart in charts.iter().filter(|chart| {
-        filter.matches(chart.source)
+        Filter::supports_stats(chart.source)
+            && filter.matches(chart.source)
             && chart.table == table
             && (mode.is_empty()
                 || mode == chart.mode
@@ -93,10 +117,11 @@ pub fn difficulties<'a>(
             best.artist = &chart.artist;
         }
     }
-    for play in plays
-        .iter()
-        .filter(|play| filter.matches(play.source) && (mode.is_empty() || mode == play.mode))
-    {
+    for play in plays.iter().filter(|play| {
+        Filter::supports_stats(play.source)
+            && bmz.matches(filter, play)
+            && (mode.is_empty() || mode == play.mode)
+    }) {
         if table.is_empty() {
             if play.source == Source::Djmax {
                 if !play.mode.is_empty() && !play.variant.is_empty() {
@@ -121,12 +146,18 @@ pub fn difficulties<'a>(
     for (level, entries) in groups {
         let mut sum = 0.0;
         let mut scored = 0;
+        let mut misses = 0.0;
+        let mut counted_misses = 0usize;
         let mut lamps = BTreeMap::new();
         let mut charts = entries.into_values().collect::<Vec<_>>();
         for best in &charts {
             if let Some(score) = best.score {
                 sum += score;
                 scored += 1;
+            }
+            if let Some(value) = best.misses {
+                misses += value as f64;
+                counted_misses += 1;
             }
             let status = best.lamp.map_or_else(
                 || {
@@ -145,6 +176,8 @@ pub fn difficulties<'a>(
             level,
             charts,
             average: (scored > 0).then(|| sum / f64::from(scored)),
+            average_min_misses: (counted_misses > 0).then(|| misses / counted_misses as f64),
+            miss_charts: counted_misses,
             lamps,
         });
     }
@@ -176,6 +209,9 @@ fn add<'a>(
     }
     if let Some(score) = play.metric().filter(|value| value.is_finite()) {
         best.score = Some(best.score.map_or(score, |previous| previous.max(score)));
+    }
+    if let Some(misses) = play.misses.filter(|misses| *misses >= 0) {
+        best.misses = Some(best.misses.map_or(misses, |previous| previous.min(misses)));
     }
     if let Some(lamp) = &play.lamp {
         if best.lamp.is_none_or(|previous| lamp.rank > previous.rank) {
@@ -237,6 +273,10 @@ mod tests {
             mode: "7K".into(),
             level: "12".into(),
             variant: String::new(),
+            options: String::new(),
+            misses: Some(if rank == 2 { 0 } else { 12 }),
+            bmz_rule: (source == Source::Bmz).then_some(BmzRule::Beatoraja),
+            bmz_input: (id == "a" && source == Source::Bmz).then_some(BmzInput::Keyboard),
             at: None,
             score: None,
             max_score: None,
@@ -258,11 +298,36 @@ mod tests {
             play(Source::Beatoraja, "a", 80.0, 2),
             play(Source::Bmz, "b", 70.0, 1),
         ];
-        let levels = difficulties(&charts, &plays, Filter::Bms, "Satellite", "7K");
+        let levels = difficulties(
+            &charts,
+            &plays,
+            Filter::Bms,
+            BmzFilter::default(),
+            "Satellite",
+            "7K",
+        );
         assert_eq!(levels.len(), 1);
         assert_eq!(levels[0].charts.len(), 3);
         assert_eq!(levels[0].average, Some(80.0));
+        assert_eq!(levels[0].average_min_misses, Some(6.0));
+        assert_eq!(levels[0].miss_charts, 2);
         assert_eq!(levels[0].lamps[&(2, "Higher")], 1);
         assert_eq!(levels[0].lamps[&(-2, "未記録")], 1);
+
+        let filter = BmzFilter {
+            rule: Some(BmzRule::Beatoraja),
+            input: Some(BmzInput::Keyboard),
+        };
+        let levels = difficulties(
+            &charts,
+            &plays,
+            Filter::Game(Source::Bmz),
+            filter,
+            "Satellite",
+            "7K",
+        );
+        assert_eq!(levels[0].charts.len(), 3);
+        assert_eq!(levels[0].average, Some(90.0));
+        assert_eq!(levels[0].average_min_misses, Some(12.0));
     }
 }

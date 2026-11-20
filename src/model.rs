@@ -1,3 +1,4 @@
+use crate::i18n::Language;
 use chrono::{DateTime, FixedOffset, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -64,6 +65,36 @@ pub struct Lamp {
     pub name: String,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum BmzRule {
+    Beatoraja,
+    Lr2oraja,
+}
+
+impl BmzRule {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Beatoraja => "beatoraja",
+            Self::Lr2oraja => "LR2oraja",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum BmzInput {
+    Keyboard,
+    Controller,
+}
+
+impl BmzInput {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Keyboard => "キーボード",
+            Self::Controller => "コントローラー",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Play {
     pub source: Source,
@@ -74,6 +105,14 @@ pub struct Play {
     pub mode: String,
     pub level: String,
     pub variant: String,
+    #[serde(default)]
+    pub options: String,
+    #[serde(default)]
+    pub misses: Option<i64>,
+    #[serde(default)]
+    pub bmz_rule: Option<BmzRule>,
+    #[serde(default)]
+    pub bmz_input: Option<BmzInput>,
     pub at: Option<i64>,
     pub score: Option<i64>,
     pub max_score: Option<i64>,
@@ -117,6 +156,7 @@ pub struct Import {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub language: Language,
     pub bmz: PathBuf,
     pub bmz_profile: String,
     pub beatoraja: PathBuf,
@@ -146,6 +186,7 @@ impl Default for Config {
             .max_by_key(|path| path.metadata().and_then(|m| m.modified()).ok())
             .unwrap_or_default();
         Self {
+            language: Language::default(),
             bmz: r"D:\Games\bms\BMZ Player".into(),
             bmz_profile: "default".into(),
             beatoraja: r"D:\Games\bms\beatoraja0.8.8-jre-win64 - コピー".into(),
@@ -248,6 +289,10 @@ mod tests {
             mode: "7K".into(),
             level: "12".into(),
             variant: variant.into(),
+            options: String::new(),
+            misses: None,
+            bmz_rule: None,
+            bmz_input: None,
             at: Some(at),
             score: Some(score),
             max_score: Some(100),

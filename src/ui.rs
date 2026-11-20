@@ -1,6 +1,8 @@
 use crate::{
-    model::{japan_time, summarize, today, Config, Kind, Play, Source},
-    stats::{self, Filter},
+    i18n::Language,
+    model::{japan_time, summarize, today, BmzInput, BmzRule, Config, Kind, Play, Source},
+    startup,
+    stats::{self, BmzFilter, Filter},
     worker::{self, Command, Data},
 };
 use chrono::{Days, NaiveDate};
@@ -74,6 +76,8 @@ struct Dashboard {
     date: NaiveDate,
     filter: Filter,
     stats_filter: Filter,
+    bmz_stats: BmzFilter,
+    bmz_history: BmzFilter,
     table: String,
     choosing_table: bool,
     mode: String,
@@ -89,6 +93,7 @@ struct Dashboard {
     data: Data,
     loading: bool,
     ui_error: Option<String>,
+    auto_start: Option<bool>,
 }
 
 impl Dashboard {
@@ -112,6 +117,8 @@ impl Dashboard {
             date: today(),
             filter: Filter::All,
             stats_filter: Filter::Bms,
+            bmz_stats: BmzFilter::default(),
+            bmz_history: BmzFilter::default(),
             table: String::new(),
             choosing_table: false,
             mode: String::new(),
@@ -127,7 +134,12 @@ impl Dashboard {
             data: Data::default(),
             loading: true,
             ui_error: None,
+            auto_start: None,
         }
+    }
+
+    fn t(&self, key: &'static str) -> &'static str {
+        self.config.language.text(key)
     }
 
     fn receive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -137,6 +149,9 @@ impl Dashboard {
             match self.updates.try_recv() {
                 Ok(data) => {
                     review |= data.review;
+                    if let Some(config) = &data.saved_config {
+                        self.saved.clone_from(config);
+                    }
                     self.data = data;
                     self.loading = false;
                     received = true;
@@ -188,11 +203,14 @@ impl Dashboard {
             .enumerate()
         {
             side = side.child(
-                button("nav", index, tab.title(), tab == self.tab)
+                button("nav", index, self.t(tab.title()), tab == self.tab)
                     .w_full()
                     .on_click(cx.listener(move |state, _, _, cx| {
                         state.tab = tab;
                         state.page = 0;
+                        if tab == Tab::Settings {
+                            state.auto_start = startup::enabled().ok();
+                        }
                         cx.notify();
                     })),
             );
@@ -205,9 +223,9 @@ impl Dashboard {
             "プレーを検出中"
         };
         side.child(div().flex_1())
-            .child(muted(status).px_2())
+            .child(muted(self.t(status)).px_2())
             .child(
-                button("refresh", 0, "再読み込み", false).on_click(cx.listener(
+                button("refresh", 0, self.t("再読み込み"), false).on_click(cx.listener(
                     |state, _, _, cx| {
                         state.loading = state.commands.send(Command::Refresh).is_ok();
                         cx.notify();
@@ -229,7 +247,7 @@ impl Dashboard {
                 Filter::choices(statistics)
                     .enumerate()
                     .map(|(index, filter)| {
-                        button("game", index, filter.label(), filter == active).on_click(
+                        button("game", index, self.t(filter.label()), filter == active).on_click(
                             cx.listener(move |state, _, _, cx| {
                                 if statistics {
                                     if state.stats_filter != filter {
@@ -253,6 +271,63 @@ impl Dashboard {
                         )
                     }),
             )
+    }
+
+    fn bmz_filters(&self, statistics: bool, cx: &mut Context<Self>) -> Div {
+        let selected = if statistics {
+            self.bmz_stats
+        } else {
+            self.bmz_history
+        };
+        let rules = [None, Some(BmzRule::Beatoraja), Some(BmzRule::Lr2oraja)];
+        let inputs = [None, Some(BmzInput::Keyboard), Some(BmzInput::Controller)];
+        let all = self.t("すべて");
+        column()
+            .gap_2()
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(muted(self.t("BMZ のルール")))
+                    .children(rules.into_iter().enumerate().map(|(index, rule)| {
+                        button(
+                            "bmz-rule",
+                            index,
+                            rule.map_or(all, BmzRule::label),
+                            selected.rule == rule,
+                        )
+                        .on_click(cx.listener(move |state, _, _, cx| {
+                            state.set_bmz_filter(statistics, BmzFilter { rule, ..selected });
+                            cx.notify();
+                        }))
+                    })),
+            )
+            .child(
+                row()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(muted(self.t("入力方式")))
+                    .children(inputs.into_iter().enumerate().map(|(index, input)| {
+                        let label = input.map_or(all, |input| self.t(input.label()));
+                        button("bmz-input", index, label, selected.input == input).on_click(
+                            cx.listener(move |state, _, _, cx| {
+                                state.set_bmz_filter(statistics, BmzFilter { input, ..selected });
+                                cx.notify();
+                            }),
+                        )
+                    })),
+            )
+    }
+
+    fn set_bmz_filter(&mut self, statistics: bool, selection: BmzFilter) {
+        if statistics {
+            self.bmz_stats = selection;
+            self.expanded = None;
+            self.level_page = 0;
+        } else {
+            self.bmz_history = selection;
+            self.page = 0;
+        }
     }
 
     fn review(&self, cx: &mut Context<Self>) -> Div {
@@ -279,13 +354,15 @@ impl Dashboard {
             .flex_wrap()
             .gap_2()
             .child(
-                button("date", 0, "前日", false).on_click(cx.listener(|state, _, _, cx| {
-                    if let Some(date) = state.date.checked_sub_days(Days::new(1)) {
-                        state.date = date;
-                        state.page = 0;
-                        cx.notify();
-                    }
-                })),
+                button("date", 0, self.t("前日"), false).on_click(cx.listener(
+                    |state, _, _, cx| {
+                        if let Some(date) = state.date.checked_sub_days(Days::new(1)) {
+                            state.date = date;
+                            state.page = 0;
+                            cx.notify();
+                        }
+                    },
+                )),
             )
             .child(
                 div()
@@ -294,29 +371,34 @@ impl Dashboard {
                     .child(self.date.format("%Y/%m/%d").to_string()),
             );
         if self.date < today() {
-            controls = controls.child(button("date", 1, "翌日", false).on_click(cx.listener(
-                |state, _, _, cx| {
+            controls = controls.child(button("date", 1, self.t("翌日"), false).on_click(
+                cx.listener(|state, _, _, cx| {
                     if let Some(date) = state.date.checked_add_days(Days::new(1)) {
                         state.date = date;
                         state.page = 0;
                         cx.notify();
                     }
-                },
-            )));
+                }),
+            ));
         }
-        controls = controls.child(button("date", 2, "今日", self.date == today()).on_click(
-            cx.listener(|state, _, _, cx| {
-                state.date = today();
-                state.page = 0;
-                cx.notify();
-            }),
-        ));
+        controls = controls.child(
+            button("date", 2, self.t("今日"), self.date == today()).on_click(cx.listener(
+                |state, _, _, cx| {
+                    state.date = today();
+                    state.page = 0;
+                    cx.notify();
+                },
+            )),
+        );
         if let Some(date) = previous_record {
             controls = controls.child(
                 button(
                     "date",
                     3,
-                    format!("前回の記録  {}", date.format("%m/%d")),
+                    self.config.language.format(
+                        "前回の記録  {date}",
+                        &[("date", &date.format("%m/%d").to_string())],
+                    ),
                     false,
                 )
                 .on_click(cx.listener(move |state, _, _, cx| {
@@ -346,7 +428,7 @@ impl Dashboard {
                             .flex_1()
                             .px_4()
                             .py_3()
-                            .child(muted(label))
+                            .child(muted(self.t(label)))
                             .child(
                                 div()
                                     .text_size(px(27.))
@@ -365,18 +447,21 @@ impl Dashboard {
             .plays
             .iter()
             .filter(|play| {
-                self.filter.matches(play.source)
+                self.bmz_history.matches(self.filter, play)
                     && (!self.only_attempts || play.kind == Kind::Attempt)
             })
             .collect::<Vec<_>>();
         column()
             .gap_4()
             .child(self.filters(false, cx))
+            .when(self.filter == Filter::Game(Source::Bmz), |body| {
+                body.child(self.bmz_filters(false, cx))
+            })
             .child(
                 row()
                     .gap_3()
                     .child(
-                        button("attempts", 0, "プレーのみ", self.only_attempts).on_click(
+                        button("attempts", 0, self.t("プレーのみ"), self.only_attempts).on_click(
                             cx.listener(|state, _, _, cx| {
                                 state.only_attempts = !state.only_attempts;
                                 state.page = 0;
@@ -384,24 +469,28 @@ impl Dashboard {
                             }),
                         ),
                     )
-                    .child(muted(format!("{} 件", rows.len()))),
+                    .child(muted(
+                        self.config
+                            .language
+                            .format("{count} 件", &[("count", &rows.len().to_string())]),
+                    )),
             )
             .child(self.play_list(&rows, true, cx))
     }
 
     fn play_list(&self, plays: &[&Play], dates: bool, cx: &mut Context<Self>) -> Div {
         if plays.is_empty() {
-            return panel().p_5().child(muted(if self.loading {
+            return panel().p_5().child(muted(self.t(if self.loading {
                 "ゲームの記録を読み込んでいます。"
             } else {
                 "該当するプレー・記録更新はありません。"
-            }));
+            })));
         }
         let pages = plays.len().div_ceil(PAGE_SIZE);
         let page = self.page.min(pages - 1);
         column()
             .gap_3()
-            .child(pagination(page, pages, false, cx))
+            .child(pagination(page, pages, false, self.config.language, cx))
             .child(
                 panel().children(
                     plays
@@ -426,7 +515,45 @@ impl Dashboard {
                                     }
                                 },
                             );
-                            let lamp = play.lamp.as_ref().map_or("—", |lamp| lamp.name.as_str());
+                            let lang = self.config.language;
+                            let lamp =
+                                play.lamp.as_ref().map_or("—", |lamp| lang.text(&lamp.name));
+                            let metadata = [
+                                play.source.label(),
+                                &play.artist,
+                                &play.mode,
+                                if play.source == Source::Djmax {
+                                    &play.variant
+                                } else {
+                                    ""
+                                },
+                                lang.text(&play.level),
+                                self.t(play.kind.label()),
+                                play.bmz_rule.map_or("", BmzRule::label),
+                                play.bmz_input.map_or("", |input| self.t(input.label())),
+                            ]
+                            .into_iter()
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join("  ·  ");
+                            let mut details = column()
+                                .min_w_0()
+                                .flex_1()
+                                .child(div().truncate().child(play.title.clone()))
+                                .child(muted(metadata).truncate());
+                            if dates {
+                                let options = if !play.options.is_empty() {
+                                    &play.options
+                                } else if play.source != Source::Djmax && !play.variant.is_empty() {
+                                    &play.variant
+                                } else {
+                                    self.t("不明")
+                                };
+                                details = details.child(muted(lang.format(
+                                    "オプション  {options}",
+                                    &[("options", lang.text(options))],
+                                )));
+                            }
                             row()
                                 .px_4()
                                 .py_3()
@@ -438,28 +565,7 @@ impl Dashboard {
                                         .w(px(if dates { 125. } else { 47. }))
                                         .flex_shrink_0(),
                                 )
-                                .child(
-                                    column()
-                                        .min_w_0()
-                                        .flex_1()
-                                        .child(div().truncate().child(play.title.clone()))
-                                        .child(
-                                            muted(
-                                                [
-                                                    play.source.label(),
-                                                    &play.artist,
-                                                    &play.mode,
-                                                    &play.level,
-                                                    play.kind.label(),
-                                                ]
-                                                .into_iter()
-                                                .filter(|part| !part.is_empty())
-                                                .collect::<Vec<_>>()
-                                                .join("  ·  "),
-                                            )
-                                            .truncate(),
-                                        ),
-                                )
+                                .child(details)
                                 .child(div().w(px(90.)).flex_shrink_0().text_right().child(metric))
                                 .child(
                                     muted(lamp.to_owned())
@@ -492,7 +598,7 @@ impl Dashboard {
             .data
             .plays
             .iter()
-            .filter(|play| self.stats_filter.matches(play.source))
+            .filter(|play| self.bmz_stats.matches(self.stats_filter, play))
         {
             if !play.mode.is_empty() {
                 modes.insert(play.mode.as_str());
@@ -512,18 +618,27 @@ impl Dashboard {
             &self.data.charts,
             &self.data.plays,
             self.stats_filter,
+            self.bmz_stats,
             table,
             mode,
         );
         let mut body = column().gap_4().child(self.filters(true, cx));
+        if self.stats_filter == Filter::Game(Source::Bmz) {
+            body = body.child(self.bmz_filters(true, cx));
+        }
+        if self.stats_filter == Filter::Game(Source::Ksm) {
+            body = body.child(muted(
+                self.t("KSM のミス数は、フルコンボとパーフェクトを記録した譜面が対象です。"),
+            ));
+        }
         if !tables.is_empty() {
             let title = if table.is_empty() {
-                "ゲーム内難易度"
+                self.t("ゲーム内難易度")
             } else {
                 table
             };
             body = body.child(
-                row().gap_3().child(muted("難易度表")).child(
+                row().gap_3().child(muted(self.t("難易度表"))).child(
                     button(
                         "choose-table",
                         0,
@@ -546,7 +661,7 @@ impl Dashboard {
                         .map(|(index, name)| {
                             let value = name.to_owned();
                             let label = if name.is_empty() {
-                                "ゲーム内難易度".into()
+                                self.t("ゲーム内難易度").into()
                             } else {
                                 value.clone()
                             };
@@ -572,7 +687,7 @@ impl Dashboard {
                         .map(|(index, name)| {
                             let value = name.to_owned();
                             let label = if name.is_empty() {
-                                "全モード".into()
+                                self.t("全モード").into()
                             } else {
                                 value.clone()
                             };
@@ -592,7 +707,7 @@ impl Dashboard {
             return body.child(
                 panel()
                     .p_5()
-                    .child(muted("この条件で集計できる譜面はありません。")),
+                    .child(muted(self.t("この条件で集計できる譜面はありません。"))),
             );
         }
         let pages = levels.len().div_ceil(PAGE_SIZE);
@@ -602,9 +717,10 @@ impl Dashboard {
                 .px_4()
                 .py_3()
                 .gap_4()
-                .child(muted("難易度").w(px(140.)))
-                .child(muted("平均ベスト").w(px(100.)))
-                .child(muted("最高ランプの分布").flex_1()),
+                .child(muted(self.t("難易度")).w(px(120.)).flex_shrink_0())
+                .child(muted(self.t("平均ベスト")).w(px(105.)).flex_shrink_0())
+                .child(muted(self.t("平均最小ミス")).w(px(113.)).flex_shrink_0())
+                .child(muted(self.t("最高ランプの分布")).flex_1()),
         );
         for (index, level) in levels
             .iter()
@@ -614,6 +730,7 @@ impl Dashboard {
         {
             let selected = self.expanded.as_deref() == Some(level.level.as_str());
             let name = level.level.clone();
+            let display_level = self.config.language.text(&name);
             let total = level.charts.len();
             let bar = row()
                 .h(px(9.))
@@ -637,42 +754,61 @@ impl Dashboard {
                             .gap_1()
                             .child(div().size(px(8.)).rounded_sm().bg(rgb(lamp_color(*rank))))
                             .child(muted(format!(
-                                "{name} {count} ({:.0}%)",
+                                "{} {count} ({:.0}%)",
+                                self.config.language.text(name),
                                 *count as f64 * 100.0 / total as f64
                             )))
                     }));
-            list = list.child(
-                row()
-                    .id(("level", index))
-                    .cursor_pointer()
-                    .hover(|item| item.bg(rgb(LINE)))
-                    .px_4()
-                    .py_3()
-                    .gap_4()
-                    .border_t_1()
-                    .border_color(rgb(LINE))
-                    .child(div().w(px(140.)).flex_shrink_0().child(format!(
-                        "{}  {}",
-                        if selected { "−" } else { "+" },
-                        name
-                    )))
-                    .child(
-                        div()
-                            .w(px(100.))
-                            .flex_shrink_0()
-                            .text_color(rgb(ACCENT))
-                            .child(level.average.map_or_else(
-                                || "—".into(),
-                                |score| self.stats_filter.metric(score),
-                            )),
-                    )
-                    .child(column().flex_1().min_w_0().gap_2().child(bar).child(labels))
-                    .on_click(cx.listener(move |state, _, _, cx| {
-                        state.expanded = if selected { None } else { Some(name.clone()) };
-                        state.chart_page = 0;
-                        cx.notify();
-                    })),
-            );
+            list =
+                list.child(
+                    row()
+                        .id(("level", index))
+                        .cursor_pointer()
+                        .hover(|item| item.bg(rgb(LINE)))
+                        .px_4()
+                        .py_3()
+                        .gap_4()
+                        .border_t_1()
+                        .border_color(rgb(LINE))
+                        .child(div().w(px(120.)).flex_shrink_0().child(format!(
+                            "{}  {}",
+                            if selected { "−" } else { "+" },
+                            display_level
+                        )))
+                        .child(
+                            div()
+                                .w(px(105.))
+                                .flex_shrink_0()
+                                .text_color(rgb(ACCENT))
+                                .child(level.average.map_or_else(
+                                    || "—".into(),
+                                    |score| self.stats_filter.metric(score),
+                                )),
+                        )
+                        .child(
+                            column()
+                                .w(px(113.))
+                                .flex_shrink_0()
+                                .child(div().text_color(rgb(ACCENT)).child(
+                                    level.average_min_misses.map_or_else(
+                                        || "—".into(),
+                                        |misses| format!("{misses:.2}"),
+                                    ),
+                                ))
+                                .when(level.miss_charts > 0, |cell| {
+                                    cell.child(muted(self.config.language.format(
+                                        "{count} 譜面",
+                                        &[("count", &level.miss_charts.to_string())],
+                                    )))
+                                }),
+                        )
+                        .child(column().flex_1().min_w_0().gap_2().child(bar).child(labels))
+                        .on_click(cx.listener(move |state, _, _, cx| {
+                            state.expanded = if selected { None } else { Some(name.clone()) };
+                            state.chart_page = 0;
+                            cx.notify();
+                        })),
+                );
             if selected {
                 let pages = total.div_ceil(PAGE_SIZE);
                 let page = self.chart_page.min(pages - 1);
@@ -708,10 +844,23 @@ impl Dashboard {
                                             ),
                                         ))
                                         .child(
+                                            muted(chart.misses.map_or_else(
+                                                || format!("{}  —", self.t("最小ミス")),
+                                                |misses| {
+                                                    self.config.language.format(
+                                                        "{count} ミス",
+                                                        &[("count", &misses.to_string())],
+                                                    )
+                                                },
+                                            ))
+                                            .w(px(113.))
+                                            .text_right(),
+                                        )
+                                        .child(
                                             muted(
-                                                chart
-                                                    .lamp
-                                                    .map_or_else(
+                                                self.config
+                                                    .language
+                                                    .text(chart.lamp.map_or_else(
                                                         || {
                                                             if chart.played {
                                                                 "ランプ不明"
@@ -720,7 +869,7 @@ impl Dashboard {
                                                             }
                                                         },
                                                         |lamp| lamp.name.as_str(),
-                                                    )
+                                                    ))
                                                     .to_owned(),
                                             )
                                             .w(px(115.))
@@ -728,14 +877,14 @@ impl Dashboard {
                                         )
                                 }),
                         )
-                        .child(pagination(page, pages, true, cx)),
+                        .child(pagination(page, pages, true, self.config.language, cx)),
                 );
             }
         }
         let mut controls = row().gap_2();
         if page > 0 {
             controls = controls.child(
-                button("level-pages", 0, "前の難易度ページ", false).on_click(cx.listener(
+                button("level-pages", 0, self.t("前の難易度ページ"), false).on_click(cx.listener(
                     move |state, _, _, cx| {
                         state.level_page = page - 1;
                         state.expanded = None;
@@ -745,11 +894,11 @@ impl Dashboard {
             );
         }
         if pages > 1 {
-            controls = controls.child(muted(format!("{} / {} ページ", page + 1, pages)));
+            controls = controls.child(muted(page_label(self.config.language, page, pages)));
         }
         if page + 1 < pages {
             controls = controls.child(
-                button("level-pages", 1, "次の難易度ページ", false).on_click(cx.listener(
+                button("level-pages", 1, self.t("次の難易度ページ"), false).on_click(cx.listener(
                     move |state, _, _, cx| {
                         state.level_page = page + 1;
                         state.expanded = None;
@@ -762,7 +911,82 @@ impl Dashboard {
     }
 
     fn settings(&self, cx: &mut Context<Self>) -> Div {
-        let mut body = column().gap_4();
+        let active_language = self.config.language;
+        let mut body = column().gap_4().child(
+            panel()
+                .p_4()
+                .gap_3()
+                .child(
+                    row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(muted(self.t("言語")))
+                        .children(Language::ALL.into_iter().enumerate().map(
+                            |(index, language)| {
+                                button(
+                                    "language",
+                                    index,
+                                    language.label(),
+                                    language == active_language,
+                                )
+                                .on_click(cx.listener(
+                                    move |state, _, _, cx| {
+                                        state.config.language = language;
+                                        state.ui_error = None;
+                                        cx.notify();
+                                    },
+                                ))
+                            },
+                        )),
+                )
+                .child(
+                    row().child(
+                        button(
+                            "auto-start",
+                            0,
+                            format!(
+                                "{}  {}",
+                                if self.auto_start == Some(true) {
+                                    "✓"
+                                } else {
+                                    "□"
+                                },
+                                self.t("Windows 起動時に起動")
+                            ),
+                            self.auto_start == Some(true),
+                        )
+                        .on_click(cx.listener(|state, _, _, cx| {
+                            let enable = state.auto_start != Some(true);
+                            match startup::set_enabled(enable) {
+                                Ok(()) => {
+                                    state.auto_start = Some(enable);
+                                    state.ui_error = None;
+                                }
+                                Err(error) => {
+                                    state.ui_error = Some(state.config.language.format(
+                                        "起動設定を変更できませんでした。{error}",
+                                        &[("error", &format!("{error:#}"))],
+                                    ));
+                                }
+                            }
+                            cx.notify();
+                        })),
+                    ),
+                ),
+        );
+        if self.config != self.saved {
+            body = body.child(row().child(
+                button("save", 0, self.t("設定を保存して再読み込み"), true).on_click(cx.listener(
+                    |state, _, _, cx| {
+                        state.loading = state
+                            .commands
+                            .send(Command::Configure(Box::new(state.config.clone())))
+                            .is_ok();
+                        cx.notify();
+                    },
+                )),
+            ));
+        }
         for (index, source) in Source::ALL.into_iter().enumerate() {
             let field = PathField::Game(source);
             let path = field.path(&self.config);
@@ -778,9 +1002,13 @@ impl Dashboard {
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .child(source.label()),
                         )
-                        .child(button("path", index, "フォルダーを選択", false).on_click(
-                            cx.listener(move |_, _, window, cx| pick_path(field, window, cx)),
-                        )),
+                        .child(
+                            button("path", index, self.t("フォルダーを選択"), false).on_click(
+                                cx.listener(move |state, _, window, cx| {
+                                    pick_path(field, state.config.language, window, cx)
+                                }),
+                            ),
+                        ),
                 )
                 .child(muted(path.display().to_string()));
             if let Some(profile) = profiles(&self.config, source) {
@@ -794,7 +1022,7 @@ impl Dashboard {
                     row()
                         .flex_wrap()
                         .gap_2()
-                        .child(muted("プロフィール"))
+                        .child(muted(self.t("プロフィール")))
                         .children(profile.into_iter().enumerate().map(|(idx, name)| {
                             let value = name.clone();
                             button("profile", index * 1000 + idx, name, &value == selected)
@@ -822,11 +1050,11 @@ impl Dashboard {
                                 button(
                                     "capture",
                                     0,
-                                    if self.config.djmax_capture {
+                                    self.t(if self.config.djmax_capture {
                                         "結果画面 OCR オン"
                                     } else {
                                         "結果画面 OCR オフ"
-                                    },
+                                    }),
                                     self.config.djmax_capture,
                                 )
                                 .on_click(cx.listener(
@@ -840,12 +1068,17 @@ impl Dashboard {
                                 button(
                                     "screenshots",
                                     0,
-                                    "Steam スクリーンショットのフォルダー",
+                                    self.t("Steam スクリーンショットのフォルダー"),
                                     false,
                                 )
                                 .on_click(cx.listener(
-                                    |_, _, window, cx| {
-                                        pick_path(PathField::Screenshots, window, cx)
+                                    |state, _, window, cx| {
+                                        pick_path(
+                                            PathField::Screenshots,
+                                            state.config.language,
+                                            window,
+                                            cx,
+                                        )
                                     },
                                 )),
                             ),
@@ -853,32 +1086,28 @@ impl Dashboard {
                     .child(muted(self.config.djmax_screenshots.display().to_string()));
             }
             if let Some(status) = self.data.status.get(&source) {
-                item = item.child(muted(format!(
-                    "取り込み済み  {} 件 / 譜面情報  {} 件",
-                    status.records, status.charts
+                item = item.child(muted(active_language.format(
+                    "取り込み済み  {plays} 件 / 譜面情報  {charts} 件",
+                    &[
+                        ("plays", &status.records.to_string()),
+                        ("charts", &status.charts.to_string()),
+                    ],
                 )));
                 if let Some(error) = &status.error {
-                    item = item.child(div().text_color(rgb(0xffa99e)).child(error.clone()));
+                    item = item.child(
+                        div()
+                            .text_color(rgb(0xffa99e))
+                            .child(active_language.notice(error).into_owned()),
+                    );
                 }
-                item = item.children(status.notices.iter().cloned().map(muted));
+                item = item.children(
+                    status
+                        .notices
+                        .iter()
+                        .map(|notice| muted(active_language.notice(notice).into_owned())),
+                );
             }
             body = body.child(item);
-        }
-        if self.config != self.saved {
-            body = body.child(row().child(
-                button("save", 0, "設定を保存して再読み込み", true).on_click(cx.listener(
-                    |state, _, _, cx| {
-                        state.loading = state
-                            .commands
-                            .send(Command::Configure(Box::new(state.config.clone())))
-                            .is_ok();
-                        if state.loading {
-                            state.saved = state.config.clone();
-                        }
-                        cx.notify();
-                    },
-                )),
-            ));
         }
         body
     }
@@ -889,8 +1118,8 @@ impl Render for Dashboard {
         let description = match self.tab {
             Tab::Review => "ゲームを閉じると、日本時間の当日分を更新します。",
             Tab::History => "保存されたプレー、自己ベスト、記録更新",
-            Tab::Stats => "譜面ごとの自己ベストを平均し、最高ランプの分布を表示します。",
-            Tab::Settings => "ゲームの保存先と取り込み状況",
+            Tab::Stats => "譜面ごとのベストスコア、最小ミス、最高ランプを集計します。",
+            Tab::Settings => "言語、Windows 起動時の動作、ゲームの保存先",
         };
         let mut content = column().gap_5().w_full().max_w(px(1320.)).child(
             column()
@@ -899,12 +1128,17 @@ impl Render for Dashboard {
                     div()
                         .text_size(px(32.))
                         .font_weight(gpui::FontWeight::BOLD)
-                        .child(self.tab.title()),
+                        .child(self.t(self.tab.title())),
                 )
-                .child(muted(description)),
+                .child(muted(self.t(description))),
         );
         if let Some(error) = self.ui_error.as_ref().or(self.data.error.as_ref()) {
-            content = content.child(panel().p_3().text_color(rgb(0xffa99e)).child(error.clone()));
+            content = content.child(
+                panel()
+                    .p_3()
+                    .text_color(rgb(0xffa99e))
+                    .child(self.config.language.notice(error).into_owned()),
+            );
         }
         content = content.child(match self.tab {
             Tab::Review => self.review(cx),
@@ -917,7 +1151,7 @@ impl Render for Dashboard {
             .size_full()
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
-            .font_family("Yu Gothic UI")
+            .font_family(self.config.language.font())
             .text_size(px(15.))
             .child(self.sidebar(cx))
             .child(
@@ -966,12 +1200,12 @@ impl PathField {
     }
 }
 
-fn pick_path(field: PathField, window: &Window, cx: &mut Context<Dashboard>) {
+fn pick_path(field: PathField, language: Language, window: &Window, cx: &mut Context<Dashboard>) {
     let result = cx.prompt_for_paths(PathPromptOptions {
         files: false,
         directories: true,
         multiple: false,
-        prompt: Some("フォルダーを選択".into()),
+        prompt: Some(language.text("フォルダーを選択").into()),
     });
     cx.spawn_in(window, async move |this, cx| {
         if let Ok(result) = result.await {
@@ -985,8 +1219,10 @@ fn pick_path(field: PathField, window: &Window, cx: &mut Context<Dashboard>) {
                     }
                     Ok(None) => {}
                     Err(error) => {
-                        state.ui_error =
-                            Some(format!("フォルダーを選択できませんでした。{error:#}"))
+                        state.ui_error = Some(state.config.language.format(
+                            "フォルダーを選択できませんでした。{error}",
+                            &[("error", &format!("{error:#}"))],
+                        ))
                     }
                 }
                 cx.notify();
@@ -1022,36 +1258,52 @@ fn profiles(config: &Config, source: Source) -> Option<Vec<String>> {
     (!names.is_empty()).then_some(names)
 }
 
-fn pagination(page: usize, pages: usize, charts: bool, cx: &mut Context<Dashboard>) -> Div {
+fn page_label(language: Language, page: usize, pages: usize) -> String {
+    language.format(
+        "{page} / {pages} ページ",
+        &[
+            ("page", &(page + 1).to_string()),
+            ("pages", &pages.to_string()),
+        ],
+    )
+}
+
+fn pagination(
+    page: usize,
+    pages: usize,
+    charts: bool,
+    language: Language,
+    cx: &mut Context<Dashboard>,
+) -> Div {
     let mut controls = row().gap_2();
     if pages <= 1 {
         return controls;
     }
     let id = if charts { "chart-pages" } else { "play-pages" };
     if page > 0 {
-        controls = controls.child(button(id, 0, "前のページ", false).on_click(cx.listener(
-            move |state, _, _, cx| {
+        controls = controls.child(button(id, 0, language.text("前のページ"), false).on_click(
+            cx.listener(move |state, _, _, cx| {
                 if charts {
                     state.chart_page = page - 1;
                 } else {
                     state.page = page - 1;
                 }
                 cx.notify();
-            },
-        )));
+            }),
+        ));
     }
-    controls = controls.child(muted(format!("{} / {} ページ", page + 1, pages)));
+    controls = controls.child(muted(page_label(language, page, pages)));
     if page + 1 < pages {
-        controls = controls.child(button(id, 1, "次のページ", false).on_click(cx.listener(
-            move |state, _, _, cx| {
+        controls = controls.child(button(id, 1, language.text("次のページ"), false).on_click(
+            cx.listener(move |state, _, _, cx| {
                 if charts {
                     state.chart_page = page + 1;
                 } else {
                     state.page = page + 1;
                 }
                 cx.notify();
-            },
-        )));
+            }),
+        ));
     }
     controls
 }

@@ -275,6 +275,27 @@ fn parse(data: &Value) -> Option<Play> {
             variant
         ))
     );
+    let misses = items
+        .iter()
+        .find_map(|(text, x, y)| {
+            if !(0.02..0.27).contains(x) || !(0.54..0.60).contains(y) {
+                return None;
+            }
+            let upper = text.to_ascii_uppercase();
+            let value = if let Some((_, suffix)) = upper.split_once("BREAK") {
+                suffix.trim()
+            } else if *x >= 0.12 {
+                upper.trim()
+            } else {
+                return None;
+            };
+            value
+                .replace([',', ' '], "")
+                .parse::<i64>()
+                .ok()
+                .filter(|n| *n >= 0)
+        })
+        .or_else(|| lamp.as_ref().filter(|lamp| lamp.rank >= 2).map(|_| 0));
     Some(Play {
         source: Source::Djmax,
         id: String::new(),
@@ -290,6 +311,10 @@ fn parse(data: &Value) -> Option<Play> {
         accuracy,
         lamp,
         kind: Kind::Attempt,
+        misses,
+        options: String::new(),
+        bmz_rule: None,
+        bmz_input: None,
     })
 }
 
@@ -323,6 +348,7 @@ mod tests {
         );
         assert_eq!(play.score, Some(1_000_000));
         assert_eq!(play.accuracy, Some(100.0));
+        assert_eq!(play.misses, Some(0));
         assert_eq!(play.lamp.unwrap().name, "PERFECT PLAY");
         let mut not_result = data;
         not_result["lines"][2]["text"] = json!("menu");
@@ -339,6 +365,9 @@ mod tests {
             .unwrap()
             .push(json!({"text":"MAX COMBO", "x":0.58, "y":0.53}));
         assert!(parse(&data).unwrap().lamp.is_none());
+        assert_eq!(parse(&data).unwrap().misses, None);
+        data["lines"][3]["text"] = json!("BREAK 17");
+        assert_eq!(parse(&data).unwrap().misses, Some(17));
         data["lines"]
             .as_array_mut()
             .unwrap()

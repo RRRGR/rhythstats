@@ -1,5 +1,5 @@
 use super::open_sqlite;
-use crate::model::{Chart, Import, Kind, Lamp, Play, Source};
+use crate::model::{BmzInput, BmzRule, Chart, Import, Kind, Lamp, Play, Source};
 use anyhow::{Context, Result};
 use flate2::read::GzDecoder;
 use serde_json::Value;
@@ -65,6 +65,10 @@ struct RecordedScore {
     max: i64,
     lamp: Option<Lamp>,
     kind: Kind,
+    misses: Option<i64>,
+    options: String,
+    bmz_rule: Option<BmzRule>,
+    bmz_input: Option<BmzInput>,
 }
 
 fn make_play(meta: &HashMap<String, Meta>, record: RecordedScore) -> Play {
@@ -78,6 +82,10 @@ fn make_play(meta: &HashMap<String, Meta>, record: RecordedScore) -> Play {
         max,
         lamp,
         kind,
+        misses,
+        options,
+        bmz_rule,
+        bmz_input,
     } = record;
     let m = meta.get(&chart).cloned().unwrap_or_default();
     Play {
@@ -97,7 +105,64 @@ fn make_play(meta: &HashMap<String, Meta>, record: RecordedScore) -> Play {
             .map(|s| s as f64 * 100.0 / max as f64),
         lamp,
         kind,
+        misses,
+        options,
+        bmz_rule,
+        bmz_input,
     }
+}
+fn column(db: &rusqlite::Connection, table: &str, name: &str) -> Result<String> {
+    let mut q = db.prepare(&format!("PRAGMA table_info({table})"))?;
+    for col in q.query_map([], |r| r.get::<_, String>(1))? {
+        if col? == name {
+            return Ok(name.into());
+        }
+    }
+    Ok("NULL".into())
+}
+fn rule(s: &str) -> Option<BmzRule> {
+    match s.to_ascii_lowercase().replace(['_', '-', ' '], "").as_str() {
+        "lr2oraja" | "lr2" => Some(BmzRule::Lr2oraja),
+        "beatoraja" => Some(BmzRule::Beatoraja),
+        _ => None,
+    }
+}
+fn input(s: &str) -> Option<BmzInput> {
+    match s.to_ascii_lowercase().as_str() {
+        "keyboard" => Some(BmzInput::Keyboard),
+        "controller" => Some(BmzInput::Controller),
+        _ => None,
+    }
+}
+fn bp(n: Option<i64>) -> Option<i64> {
+    n.filter(|n| *n >= 0 && *n < i32::MAX as i64)
+}
+// BMSPlayer stores 1P + 10 * 2P + 100 * double option in ScoreData.option.
+fn beatoraja_options(option: Option<i64>) -> String {
+    let Some(n) = option.filter(|n| *n >= 0) else {
+        return String::new();
+    };
+    let names = [
+        "NORMAL",
+        "MIRROR",
+        "RANDOM",
+        "R-RANDOM",
+        "S-RANDOM",
+        "SPIRAL",
+        "H-RANDOM",
+        "ALL-SCR",
+        "RANDOM-EX",
+        "S-RANDOM-EX",
+    ];
+    let name = |i: i64| names.get(i as usize).copied().unwrap_or("?");
+    let mut result = format!("1P {}", name(n % 10));
+    if n >= 10 {
+        result.push_str(&format!(" / 2P {}", name((n / 10) % 10)));
+    }
+    if n >= 100 {
+        result.push_str(&format!(" / double {}", n / 100));
+    }
+    result
 }
 fn chart(source: Source, id: String, meta: &Meta, table: String, level: String) -> Chart {
     Chart {
@@ -195,7 +260,21 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
     let score_path = root.join("profiles").join(profile).join("score.db");
     let scores = open_sqlite(&score_path)
         .with_context(|| format!("opening BMZ profile {}", score_path.display()))?;
-    let mut q=scores.prepare("SELECT id,chart_sha256,ln_policy,rule_mode,played_at,ex_score,total_notes,clear_type,source_kind,autoplay,double_option FROM score_history")?;
+    let cols = [
+        "bp",
+        "source_min_bp",
+        "device_type",
+        "arrange",
+        "arrange_2p",
+        "gauge_option",
+        "assist_mask",
+        "applied_double_option",
+    ]
+    .map(|c| column(&scores, "score_history", c))
+    .into_iter()
+    .collect::<Result<Vec<_>>>()?;
+    let sql = format!("SELECT id,chart_sha256,ln_policy,rule_mode,played_at,ex_score,total_notes,clear_type,source_kind,autoplay,double_option,{} FROM score_history", cols.iter().enumerate().map(|(i,c)| if i >= 2 {format!("CAST({c} AS TEXT)")} else {c.clone()}).collect::<Vec<_>>().join(","));
+    let mut q = scores.prepare(&sql)?;
     for row in q.query_map([], |r| {
         Ok((
             r.get::<_, i64>(0)?,
@@ -209,9 +288,37 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
             r.get::<_, String>(8)?,
             r.get::<_, i64>(9)?,
             r.get::<_, String>(10)?,
+            r.get::<_, Option<i64>>(11)?,
+            r.get::<_, Option<i64>>(12)?,
+            r.get::<_, Option<String>>(13)?,
+            r.get::<_, Option<String>>(14)?,
+            r.get::<_, Option<String>>(15)?,
+            r.get::<_, Option<String>>(16)?,
+            r.get::<_, Option<String>>(17)?,
+            r.get::<_, Option<String>>(18)?,
         ))
     })? {
-        let (id, hash, ln, rule, at, score, notes, clear, origin, autoplay, double) = row?;
+        let (
+            id,
+            hash,
+            ln,
+            rule_mode,
+            at,
+            score,
+            notes,
+            clear,
+            origin,
+            autoplay,
+            double,
+            misses,
+            min_bp,
+            device,
+            arrange,
+            arrange2,
+            gauge,
+            assist,
+            applied_double,
+        ) = row?;
         if autoplay != 0 {
             continue;
         }
@@ -226,16 +333,36 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
                 source: Source::Bmz,
                 id: format!("history:{id}:{origin}"),
                 chart: hash.to_ascii_lowercase(),
-                variant: format!("{rule} / {ln} / {double}"),
+                variant: format!("{rule_mode} / {ln} / {double}"),
                 at,
                 score: Some(score),
                 max: notes * 2,
                 lamp: bmz_lamp(&clear),
                 kind,
+                misses: bp(if origin == "Local" {
+                    misses
+                } else {
+                    min_bp.or(misses)
+                }),
+                options: [
+                    ("Arrange", arrange),
+                    ("Arrange 2P", arrange2),
+                    ("Gauge", gauge),
+                    ("Assist", assist),
+                    ("Double", applied_double),
+                ]
+                .into_iter()
+                .filter_map(|(k, v)| v.filter(|v| !v.is_empty()).map(|v| format!("{k}: {v}")))
+                .collect::<Vec<_>>()
+                .join(" / "),
+                bmz_rule: rule(&rule_mode),
+                // BMZ also records the input category assigned to migrated history.
+                bmz_input: device.as_deref().and_then(input),
             },
         ));
     }
-    let mut q=scores.prepare("SELECT chart_sha256,ln_policy,double_option,rule_mode,played_at,ex_score,clear_type FROM score_best")?;
+    let minbp = column(&scores, "score_best", "bp")?;
+    let mut q=scores.prepare(&format!("SELECT chart_sha256,ln_policy,double_option,rule_mode,played_at,ex_score,clear_type,{minbp} FROM score_best"))?;
     for row in q.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -245,12 +372,13 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
             r.get::<_, i64>(4)?,
             r.get::<_, i64>(5)?,
             r.get::<_, String>(6)?,
+            r.get::<_, Option<i64>>(7)?,
         ))
     })? {
-        let (hash, ln, double, rule, at, score, clear) = row?;
+        let (hash, ln, double, rule_mode, at, score, clear, misses) = row?;
         let hash = hash.to_ascii_lowercase();
         let notes = meta.get(&hash).map_or(0, |m| m.notes);
-        let variant = format!("{rule} / {ln} / {double}");
+        let variant = format!("{rule_mode} / {ln} / {double}");
         out.plays.push(make_play(
             &meta,
             RecordedScore {
@@ -263,6 +391,10 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
                 max: notes * 2,
                 lamp: bmz_lamp(&clear),
                 kind: Kind::Snapshot,
+                misses: bp(misses),
+                options: String::new(),
+                bmz_rule: rule(&rule_mode),
+                bmz_input: None,
             },
         ));
     }
@@ -368,7 +500,10 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
     };
     let dir = root.join("player").join(profile);
     let db = open_sqlite(&dir.join("score.db"))?;
-    let mut q = db.prepare("SELECT sha256,mode,clear,epg,lpg,egr,lgr,notes,date FROM score")?;
+    let minbp = column(&db, "score", "minbp")?;
+    let mut q = db.prepare(&format!(
+        "SELECT sha256,mode,clear,epg,lpg,egr,lgr,notes,date,{minbp} FROM score"
+    ))?;
     for row in q.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -380,9 +515,10 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
             r.get::<_, i64>(6)?,
             r.get::<_, i64>(7)?,
             r.get::<_, i64>(8)?,
+            r.get::<_, Option<i64>>(9)?,
         ))
     })? {
-        let (hash, mode, clear, epg, lpg, egr, lgr, notes, at) = row?;
+        let (hash, mode, clear, epg, lpg, egr, lgr, notes, at, misses) = row?;
         let hash = hash.to_ascii_lowercase();
         out.plays.push(make_play(
             &meta,
@@ -396,6 +532,10 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
                 max: notes * 2,
                 lamp: lamp(clear),
                 kind: Kind::Snapshot,
+                misses: bp(misses),
+                options: String::new(),
+                bmz_rule: None,
+                bmz_input: None,
             },
         ));
     }
@@ -408,9 +548,9 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
             [],
             |r| r.get(0),
         )?;
-        let mut q = db.prepare(
-            "SELECT rowid,sha256,mode,clear,epg,lpg,egr,lgr,notes,date FROM scoredatalog",
-        )?;
+        let minbp = column(&db, "scoredatalog", "minbp")?;
+        let option = column(&db, "scoredatalog", "option")?;
+        let mut q = db.prepare(&format!("SELECT rowid,sha256,mode,clear,epg,lpg,egr,lgr,notes,date,{minbp},{option} FROM scoredatalog"))?;
         for row in q.query_map([], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
@@ -423,9 +563,11 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
                 r.get::<_, i64>(7)?,
                 r.get::<_, i64>(8)?,
                 r.get::<_, i64>(9)?,
+                r.get::<_, Option<i64>>(10)?,
+                r.get::<_, Option<i64>>(11)?,
             ))
         })? {
-            let (id, hash, mode, clear, epg, lpg, egr, lgr, notes, at) = row?;
+            let (id, hash, mode, clear, epg, lpg, egr, lgr, notes, at, misses, option) = row?;
             let hash = hash.to_ascii_lowercase();
             recorded_attempts.insert((hash.clone(), mode, at));
             out.plays.push(make_play(
@@ -440,6 +582,10 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
                     max: notes * 2,
                     lamp: lamp(clear),
                     kind: Kind::Attempt,
+                    misses: bp(misses),
+                    options: beatoraja_options(option),
+                    bmz_rule: None,
+                    bmz_input: None,
                 },
             ));
         }
@@ -453,7 +599,10 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
     let log = dir.join("scorelog.db");
     if log.exists() {
         let db = open_sqlite(&log)?;
-        let mut q = db.prepare("SELECT rowid,sha256,mode,clear,score,date FROM scorelog")?;
+        let misses = column(&db, "scorelog", "minbp")?;
+        let mut q = db.prepare(&format!(
+            "SELECT rowid,sha256,mode,clear,score,date,{misses} FROM scorelog"
+        ))?;
         for row in q.query_map([], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
@@ -462,9 +611,10 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
                 r.get::<_, i64>(3)?,
                 r.get::<_, i64>(4)?,
                 r.get::<_, i64>(5)?,
+                r.get::<_, Option<i64>>(6)?,
             ))
         })? {
-            let (id, hash, mode, clear, score, at) = row?;
+            let (id, hash, mode, clear, score, at, misses) = row?;
             let hash = hash.to_ascii_lowercase();
             if recorded_attempts.contains(&(hash.clone(), mode, at)) {
                 continue;
@@ -482,6 +632,10 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
                     max: notes * 2,
                     lamp: lamp(clear),
                     kind: Kind::Update,
+                    misses: bp(misses),
+                    options: String::new(),
+                    bmz_rule: None,
+                    bmz_input: None,
                 },
             ));
         }
@@ -490,4 +644,25 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
         "scoredatalog のプレー、scorelog の記録更新、score.db のベスト記録を読み込みます。".into(),
     );
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_local_bmz_classifications_and_legacy_columns() {
+        assert!(matches!(rule("Lr2Oraja"), Some(BmzRule::Lr2oraja)));
+        assert!(matches!(rule("Beatoraja"), Some(BmzRule::Beatoraja)));
+        assert!(matches!(input("keyboard"), Some(BmzInput::Keyboard)));
+        assert!(matches!(input("controller"), Some(BmzInput::Controller)));
+        assert!(input("unknown").is_none());
+        let db = rusqlite::Connection::open_in_memory().unwrap();
+        db.execute("CREATE TABLE score_history (bp INTEGER)", [])
+            .unwrap();
+        assert_eq!(column(&db, "score_history", "bp").unwrap(), "bp");
+        assert_eq!(column(&db, "score_history", "device_type").unwrap(), "NULL");
+        assert_eq!(beatoraja_options(Some(2)), "1P RANDOM");
+        assert_eq!(beatoraja_options(Some(21)), "1P MIRROR / 2P RANDOM");
+    }
 }
