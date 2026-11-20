@@ -161,6 +161,52 @@ fn recognize(_: Option<&Path>, _: &Path) -> Result<Option<Value>> {
     Ok(None)
 }
 
+fn judgement_count(text: &str) -> Option<i64> {
+    text.replace([',', ' '], "")
+        .parse::<i64>()
+        .ok()
+        .filter(|n| (0..=100_000).contains(n))
+}
+
+fn count_at(items: &[(&str, f64, f64)], row_y: f64, tolerance: f64) -> Option<i64> {
+    items
+        .iter()
+        .filter_map(|(text, x, y)| {
+            let distance = (y - row_y).abs();
+            if distance > tolerance || !(0.02..0.27).contains(x) {
+                return None;
+            }
+            let upper = text.to_ascii_uppercase();
+            let value = if let Some((_, count)) = upper.split_once("BREAK") {
+                count
+            } else if upper.starts_with("MAX") {
+                upper.split_once('%')?.1
+            } else if *x >= 0.12 {
+                text
+            } else {
+                return None;
+            };
+            Some((distance, judgement_count(value)?))
+        })
+        .min_by(|(a, _), (b, _)| a.total_cmp(b))
+        .map(|(_, count)| count)
+}
+
+fn total_judgements(items: &[(&str, f64, f64)], break_y: f64, misses: i64) -> Option<i64> {
+    let start = items.iter().find_map(|(text, x, y)| {
+        let text = text.replace(' ', "").to_ascii_uppercase();
+        ((0.02..0.24).contains(x) && (0.25..0.29).contains(y) && text.starts_with("MAX100%"))
+            .then_some(*y)
+    })?;
+    // The eleven MAX rows (100%, 90%, ... 10%, 1%) precede BREAK.
+    let step = (break_y - start) / 11.0;
+    (0..11)
+        .try_fold(misses, |total, row| {
+            count_at(items, start + f64::from(row) * step, step * 0.44).map(|count| total + count)
+        })
+        .filter(|total| *total > 0)
+}
+
 fn parse(data: &Value) -> Option<Play> {
     let lines = data.get("lines")?.as_array()?;
     let items: Vec<_> = lines
@@ -189,9 +235,15 @@ fn parse(data: &Value) -> Option<Play> {
                 && s.to_ascii_uppercase().replace(' ', "").contains(needle)
         })
     };
-    if !has("JUDGEMENT", 0.02, 0.24, 0.18, 0.26) || !has("BREAK", 0.02, 0.24, 0.54, 0.60) {
+    if !has("JUDGEMENT", 0.02, 0.24, 0.18, 0.26) {
         return None;
     }
+    let break_y = items.iter().find_map(|(text, x, y)| {
+        ((0.02..0.24).contains(x)
+            && (0.54..0.60).contains(y)
+            && text.to_ascii_uppercase().replace(' ', "").contains("BREAK"))
+        .then_some(*y)
+    })?;
     let title = find(0.39, 0.72, 0.01, 0.043)?.to_owned();
     let artist = find(0.39, 0.72, 0.043, 0.071).unwrap_or("").to_owned();
     let accuracy = find(0.43, 0.56, 0.55, 0.59)
@@ -275,27 +327,11 @@ fn parse(data: &Value) -> Option<Play> {
             variant
         ))
     );
-    let misses = items
-        .iter()
-        .find_map(|(text, x, y)| {
-            if !(0.02..0.27).contains(x) || !(0.54..0.60).contains(y) {
-                return None;
-            }
-            let upper = text.to_ascii_uppercase();
-            let value = if let Some((_, suffix)) = upper.split_once("BREAK") {
-                suffix.trim()
-            } else if *x >= 0.12 {
-                upper.trim()
-            } else {
-                return None;
-            };
-            value
-                .replace([',', ' '], "")
-                .parse::<i64>()
-                .ok()
-                .filter(|n| *n >= 0)
-        })
+    let misses = count_at(&items, break_y, 0.0125)
         .or_else(|| lamp.as_ref().filter(|lamp| lamp.rank >= 2).map(|_| 0));
+    let total_notes = misses
+        .filter(|_| !failed)
+        .and_then(|count| total_judgements(&items, break_y, count));
     Some(Play {
         source: Source::Djmax,
         id: String::new(),
@@ -312,6 +348,7 @@ fn parse(data: &Value) -> Option<Play> {
         lamp,
         kind: Kind::Attempt,
         misses,
+        total_notes,
         options: String::new(),
         bmz_rule: None,
         bmz_input: None,
@@ -377,6 +414,27 @@ mod tests {
             .unwrap()
             .push(json!({"text":"NEW RECORD", "x":0.45, "y":0.8}));
         assert_eq!(parse(&data).unwrap().lamp.unwrap().name, "MAX COMBO");
+    }
+
+    #[test]
+    fn counts_all_judgement_rows_for_miss_percentage() {
+        let mut data = fixture();
+        data["lines"][3]["text"] = json!("BREAK 20");
+        data["lines"][4]["text"] = json!("95.00 %");
+        data["lines"][5]["text"] = json!("950000");
+        let lines = data["lines"].as_array_mut().unwrap();
+        lines.push(json!({"text":"MAX 100 %", "x":0.05, "y":0.27}));
+        for row in 0..11 {
+            let count = if row == 0 { "980" } else { "0" };
+            lines.push(
+                json!({"text":count, "x":0.2, "y":0.27 + (0.572 - 0.27) * f64::from(row) / 11.0}),
+            );
+        }
+        let play = parse(&data).unwrap();
+        assert_eq!(play.total_notes, Some(1000));
+        assert_eq!(play.miss_percentage(), Some(2.0));
+        data["lines"].as_array_mut().unwrap().pop();
+        assert_eq!(parse(&data).unwrap().miss_percentage(), None);
     }
 
     #[test]

@@ -234,6 +234,7 @@ fn scores(bytes: &[u8], maps: &HashMap<&str, Beatmap<'_>>, player: &str) -> Resu
                 lamp: None,
                 kind: Kind::Attempt,
                 misses: None,
+                total_notes: None,
                 options: mods_text(mods),
                 bmz_rule: None,
                 bmz_input: None,

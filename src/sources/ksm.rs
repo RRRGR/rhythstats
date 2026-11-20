@@ -229,6 +229,7 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
                 accuracy,
                 // A stored full combo or perfect proves a minimum of zero errors.
                 misses: (matches!(clear, 2 | 3) && lamp.is_some()).then_some(0),
+                total_notes: None,
                 lamp,
                 kind: Kind::Snapshot,
                 options: options.to_owned(),

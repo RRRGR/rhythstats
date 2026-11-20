@@ -70,7 +70,7 @@ pub struct Best<'a> {
     pub title: &'a str,
     pub artist: &'a str,
     pub score: Option<f64>,
-    pub misses: Option<i64>,
+    pub min_miss_percentage: Option<f64>,
     pub lamp: Option<&'a Lamp>,
     pub played: bool,
 }
@@ -79,7 +79,7 @@ pub struct Difficulty<'a> {
     pub level: String,
     pub charts: Vec<Best<'a>>,
     pub average: Option<f64>,
-    pub average_min_misses: Option<f64>,
+    pub average_min_miss_percentage: Option<f64>,
     pub miss_charts: usize,
     pub lamps: BTreeMap<(i32, &'a str), usize>,
 }
@@ -146,7 +146,7 @@ pub fn difficulties<'a>(
     for (level, entries) in groups {
         let mut sum = 0.0;
         let mut scored = 0;
-        let mut misses = 0.0;
+        let mut miss_percentages = 0.0;
         let mut counted_misses = 0usize;
         let mut lamps = BTreeMap::new();
         let mut charts = entries.into_values().collect::<Vec<_>>();
@@ -155,8 +155,8 @@ pub fn difficulties<'a>(
                 sum += score;
                 scored += 1;
             }
-            if let Some(value) = best.misses {
-                misses += value as f64;
+            if let Some(value) = best.min_miss_percentage {
+                miss_percentages += value;
                 counted_misses += 1;
             }
             let status = best.lamp.map_or_else(
@@ -176,7 +176,8 @@ pub fn difficulties<'a>(
             level,
             charts,
             average: (scored > 0).then(|| sum / f64::from(scored)),
-            average_min_misses: (counted_misses > 0).then(|| misses / counted_misses as f64),
+            average_min_miss_percentage: (counted_misses > 0)
+                .then(|| miss_percentages / counted_misses as f64),
             miss_charts: counted_misses,
             lamps,
         });
@@ -210,8 +211,11 @@ fn add<'a>(
     if let Some(score) = play.metric().filter(|value| value.is_finite()) {
         best.score = Some(best.score.map_or(score, |previous| previous.max(score)));
     }
-    if let Some(misses) = play.misses.filter(|misses| *misses >= 0) {
-        best.misses = Some(best.misses.map_or(misses, |previous| previous.min(misses)));
+    if let Some(percentage) = play.miss_percentage() {
+        best.min_miss_percentage = Some(
+            best.min_miss_percentage
+                .map_or(percentage, |previous| previous.min(percentage)),
+        );
     }
     if let Some(lamp) = &play.lamp {
         if best.lamp.is_none_or(|previous| lamp.rank > previous.rank) {
@@ -275,11 +279,12 @@ mod tests {
             variant: String::new(),
             options: String::new(),
             misses: Some(if rank == 2 { 0 } else { 12 }),
+            total_notes: (id == "b").then_some(400),
             bmz_rule: (source == Source::Bmz).then_some(BmzRule::Beatoraja),
             bmz_input: (id == "a" && source == Source::Bmz).then_some(BmzInput::Keyboard),
             at: None,
             score: None,
-            max_score: None,
+            max_score: (id == "a").then_some(200),
             accuracy: Some(accuracy),
             lamp: Some(Lamp {
                 rank,
@@ -309,7 +314,7 @@ mod tests {
         assert_eq!(levels.len(), 1);
         assert_eq!(levels[0].charts.len(), 3);
         assert_eq!(levels[0].average, Some(80.0));
-        assert_eq!(levels[0].average_min_misses, Some(6.0));
+        assert_eq!(levels[0].average_min_miss_percentage, Some(1.5));
         assert_eq!(levels[0].miss_charts, 2);
         assert_eq!(levels[0].lamps[&(2, "Higher")], 1);
         assert_eq!(levels[0].lamps[&(-2, "未記録")], 1);
@@ -328,6 +333,6 @@ mod tests {
         );
         assert_eq!(levels[0].charts.len(), 3);
         assert_eq!(levels[0].average, Some(90.0));
-        assert_eq!(levels[0].average_min_misses, Some(12.0));
+        assert_eq!(levels[0].average_min_miss_percentage, Some(12.0));
     }
 }

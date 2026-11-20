@@ -110,6 +110,8 @@ pub struct Play {
     #[serde(default)]
     pub misses: Option<i64>,
     #[serde(default)]
+    pub total_notes: Option<i64>,
+    #[serde(default)]
     pub bmz_rule: Option<BmzRule>,
     #[serde(default)]
     pub bmz_input: Option<BmzInput>,
@@ -122,6 +124,26 @@ pub struct Play {
 }
 
 impl Play {
+    pub fn miss_percentage(&self) -> Option<f64> {
+        let misses = self.misses.filter(|value| *value >= 0)?;
+        if misses == 0
+            && (self.source == Source::Ksm
+                || (self.source == Source::Djmax
+                    && self.lamp.as_ref().is_none_or(|lamp| lamp.rank > 0)))
+        {
+            return Some(0.0);
+        }
+        let notes = self
+            .total_notes
+            .or_else(|| match self.source {
+                // BMS records store a maximum EX score of two points per note.
+                Source::Bmz | Source::Beatoraja => self.max_score.map(|score| score / 2),
+                _ => None,
+            })
+            .filter(|notes| *notes > 0)?;
+        Some(misses as f64 * 100.0 / notes as f64)
+    }
+
     pub fn metric(&self) -> Option<f64> {
         match self.source {
             Source::Bmz | Source::Beatoraja | Source::Djmax | Source::Rizu => {
@@ -291,6 +313,7 @@ mod tests {
             variant: variant.into(),
             options: String::new(),
             misses: None,
+            total_notes: None,
             bmz_rule: None,
             bmz_input: None,
             at: Some(at),

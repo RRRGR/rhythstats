@@ -106,6 +106,7 @@ fn make_play(meta: &HashMap<String, Meta>, record: RecordedScore) -> Play {
         lamp,
         kind,
         misses,
+        total_notes: (max >= 2).then_some(max / 2),
         options,
         bmz_rule,
         bmz_input,

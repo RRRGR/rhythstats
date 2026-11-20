@@ -132,6 +132,7 @@ pub fn read(root: &Path) -> Result<Import> {
             lamp: valid.then(|| Lamp { rank: if pass != 0 { 1 } else { 0 }, name: if pass != 0 { "Passed" } else { "Failed" }.into() }),
             kind: Kind::Attempt,
             misses: None,
+            total_notes: None,
             options: format!("rate {rate} / mode {mode} / {modifiers} / nearest {nearest} / tap {tap} / timings {timings:?} / subtimings {subtimings:?} / healths {healths:?} / custom {custom} / const {constant} / rate type {rate_type}"),
             bmz_rule: None, bmz_input: None,
         });

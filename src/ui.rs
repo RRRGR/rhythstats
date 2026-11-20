@@ -719,7 +719,7 @@ impl Dashboard {
                 .gap_4()
                 .child(muted(self.t("難易度")).w(px(120.)).flex_shrink_0())
                 .child(muted(self.t("平均ベスト")).w(px(105.)).flex_shrink_0())
-                .child(muted(self.t("平均最小ミス")).w(px(113.)).flex_shrink_0())
+                .child(muted(self.t("平均最小ミス率")).w(px(113.)).flex_shrink_0())
                 .child(muted(self.t("最高ランプの分布")).flex_1()),
         );
         for (index, level) in levels
@@ -759,56 +759,55 @@ impl Dashboard {
                                 *count as f64 * 100.0 / total as f64
                             )))
                     }));
-            list =
-                list.child(
-                    row()
-                        .id(("level", index))
-                        .cursor_pointer()
-                        .hover(|item| item.bg(rgb(LINE)))
-                        .px_4()
-                        .py_3()
-                        .gap_4()
-                        .border_t_1()
-                        .border_color(rgb(LINE))
-                        .child(div().w(px(120.)).flex_shrink_0().child(format!(
-                            "{}  {}",
-                            if selected { "−" } else { "+" },
-                            display_level
-                        )))
-                        .child(
-                            div()
-                                .w(px(105.))
-                                .flex_shrink_0()
-                                .text_color(rgb(ACCENT))
-                                .child(level.average.map_or_else(
+            list = list.child(
+                row()
+                    .id(("level", index))
+                    .cursor_pointer()
+                    .hover(|item| item.bg(rgb(LINE)))
+                    .px_4()
+                    .py_3()
+                    .gap_4()
+                    .border_t_1()
+                    .border_color(rgb(LINE))
+                    .child(div().w(px(120.)).flex_shrink_0().child(format!(
+                        "{}  {}",
+                        if selected { "−" } else { "+" },
+                        display_level
+                    )))
+                    .child(
+                        div()
+                            .w(px(105.))
+                            .flex_shrink_0()
+                            .text_color(rgb(ACCENT))
+                            .child(level.average.map_or_else(
+                                || "—".into(),
+                                |score| self.stats_filter.metric(score),
+                            )),
+                    )
+                    .child(
+                        column()
+                            .w(px(113.))
+                            .flex_shrink_0()
+                            .child(div().text_color(rgb(ACCENT)).child(
+                                level.average_min_miss_percentage.map_or_else(
                                     || "—".into(),
-                                    |score| self.stats_filter.metric(score),
-                                )),
-                        )
-                        .child(
-                            column()
-                                .w(px(113.))
-                                .flex_shrink_0()
-                                .child(div().text_color(rgb(ACCENT)).child(
-                                    level.average_min_misses.map_or_else(
-                                        || "—".into(),
-                                        |misses| format!("{misses:.2}"),
-                                    ),
-                                ))
-                                .when(level.miss_charts > 0, |cell| {
-                                    cell.child(muted(self.config.language.format(
-                                        "{count} 譜面",
-                                        &[("count", &level.miss_charts.to_string())],
-                                    )))
-                                }),
-                        )
-                        .child(column().flex_1().min_w_0().gap_2().child(bar).child(labels))
-                        .on_click(cx.listener(move |state, _, _, cx| {
-                            state.expanded = if selected { None } else { Some(name.clone()) };
-                            state.chart_page = 0;
-                            cx.notify();
-                        })),
-                );
+                                    |percentage| format!("{percentage:.2}%"),
+                                ),
+                            ))
+                            .when(level.miss_charts > 0, |cell| {
+                                cell.child(muted(self.config.language.format(
+                                    "{count} 譜面",
+                                    &[("count", &level.miss_charts.to_string())],
+                                )))
+                            }),
+                    )
+                    .child(column().flex_1().min_w_0().gap_2().child(bar).child(labels))
+                    .on_click(cx.listener(move |state, _, _, cx| {
+                        state.expanded = if selected { None } else { Some(name.clone()) };
+                        state.chart_page = 0;
+                        cx.notify();
+                    })),
+            );
             if selected {
                 let pages = total.div_ceil(PAGE_SIZE);
                 let page = self.chart_page.min(pages - 1);
@@ -844,14 +843,13 @@ impl Dashboard {
                                             ),
                                         ))
                                         .child(
-                                            muted(chart.misses.map_or_else(
-                                                || format!("{}  —", self.t("最小ミス")),
-                                                |misses| {
-                                                    self.config.language.format(
-                                                        "{count} ミス",
-                                                        &[("count", &misses.to_string())],
-                                                    )
-                                                },
+                                            muted(format!(
+                                                "{}  {}",
+                                                self.t("最小ミス率"),
+                                                chart.min_miss_percentage.map_or_else(
+                                                    || "—".into(),
+                                                    |percentage| format!("{percentage:.2}%"),
+                                                )
                                             ))
                                             .w(px(113.))
                                             .text_right(),
@@ -1118,7 +1116,7 @@ impl Render for Dashboard {
         let description = match self.tab {
             Tab::Review => "ゲームを閉じると、日本時間の当日分を更新します。",
             Tab::History => "保存されたプレー、自己ベスト、記録更新",
-            Tab::Stats => "譜面ごとのベストスコア、最小ミス、最高ランプを集計します。",
+            Tab::Stats => "譜面ごとのベストスコア、最小ミス率、最高ランプを集計します。",
             Tab::Settings => "言語、Windows 起動時の動作、ゲームの保存先",
         };
         let mut content = column().gap_5().w_full().max_w(px(1320.)).child(
