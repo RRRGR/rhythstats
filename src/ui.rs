@@ -1,8 +1,9 @@
 use crate::{
     i18n::Language,
+    image_export::{self, ImageData, ImageRow, StatsImageRow},
     model::{
-        daily_updates, japan_time, summarize, today, BmzInput, BmzRule, Chart, Config, DailyUpdate,
-        Kind, Play, Source, StatsGame,
+        daily_updates, daily_updates_for_dates, japan_time, summarize, today, BmzInput, BmzRule,
+        Chart, Config, DailyUpdate, Kind, Play, Source, StatsGame,
     },
     startup,
     stats::{self, BmzFilter, Filter},
@@ -100,6 +101,11 @@ struct Dashboard {
     loading: bool,
     ui_error: Option<String>,
     auto_start: Option<bool>,
+    image_results: Receiver<Result<bool, String>>,
+    image_sender: Sender<Result<bool, String>>,
+    image_status: Option<String>,
+    image_busy: bool,
+    image_copy: bool,
 }
 
 impl Dashboard {
@@ -114,6 +120,7 @@ impl Dashboard {
             input: config.stats_bmz_input,
         };
         let (commands, updates) = worker::start(config.clone());
+        let (image_sender, image_results) = std::sync::mpsc::channel();
         cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(300))
@@ -150,6 +157,11 @@ impl Dashboard {
             loading: true,
             ui_error: None,
             auto_start: None,
+            image_results,
+            image_sender,
+            image_status: None,
+            image_busy: false,
+            image_copy: false,
         }
     }
 
@@ -180,6 +192,30 @@ impl Dashboard {
                     break;
                 }
             }
+        }
+        while let Ok(result) = self.image_results.try_recv() {
+            self.image_busy = false;
+            match result {
+                Ok(true) => {
+                    self.image_status = Some(
+                        self.t(if self.image_copy {
+                            "画像をコピーしました。"
+                        } else {
+                            "画像を保存しました。"
+                        })
+                        .to_owned(),
+                    );
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    self.image_status = Some(
+                        self.config
+                            .language
+                            .format("画像を作成できませんでした: {error}", &[("error", &error)]),
+                    );
+                }
+            }
+            received = true;
         }
         if review {
             self.tab = Tab::Review;
@@ -491,9 +527,29 @@ impl Dashboard {
                 })),
             );
         }
+        controls = controls
+            .child(
+                button("image", 0, self.t("画像を保存"), false).on_click(cx.listener(
+                    |state, _, window, cx| {
+                        state.export_review(false, window, cx);
+                        cx.notify();
+                    },
+                )),
+            )
+            .child(
+                button("image", 1, self.t("画像をコピー"), false).on_click(cx.listener(
+                    |state, _, window, cx| {
+                        state.export_review(true, window, cx);
+                        cx.notify();
+                    },
+                )),
+            );
         let mut body = column()
             .gap_5()
             .child(controls)
+            .when_some(self.image_status.clone(), |body, status| {
+                body.child(muted(status))
+            })
             .child(self.filters(false, cx))
             .child(
                 row().flex_wrap().gap_3().children(
@@ -556,15 +612,230 @@ impl Dashboard {
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .child(self.t(label)),
                     )
-                    .child(self.play_list(&selected, false, Some(&updates), cx));
+                    .child(self.play_list(
+                        &selected,
+                        false,
+                        Some(&updates),
+                        (kind + 1) as usize,
+                        cx,
+                    ));
             }
         } else {
-            body = body.child(self.play_list(&rows, false, Some(&updates), cx));
+            body = body.child(self.play_list(&rows, false, Some(&updates), 0, cx));
         }
         body
     }
 
+    fn export_review(&mut self, copy: bool, window: &Window, cx: &mut Context<Self>) {
+        if self.image_busy {
+            return;
+        }
+        let eligible = self
+            .data
+            .plays
+            .iter()
+            .filter(|p| self.filter.matches(p.source))
+            .collect::<Vec<_>>();
+        let updates = daily_updates(&eligible, self.date, self.config.review_include_first);
+        let plays = eligible
+            .iter()
+            .copied()
+            .filter(|p| {
+                p.kind != Kind::Snapshot
+                    && p.at
+                        .and_then(japan_time)
+                        .is_some_and(|t| t.date_naive() == self.date)
+            })
+            .collect::<Vec<_>>();
+        let mut selected_tables = self
+            .config
+            .history_tables
+            .iter()
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        if selected_tables.is_empty() && !self.config.history_table.is_empty() {
+            selected_tables.insert(self.config.history_table.clone());
+        }
+        let levels = history_levels(&plays, &self.data.charts, &selected_tables);
+        let lang = self.config.language;
+        let make_row = |play: &Play, section: &str| {
+            let update = updates.iter().find(|u| std::ptr::eq(u.play, play));
+            let cells = play_cells(play, update, lang);
+            let options = if !play.options.is_empty() {
+                &play.options
+            } else if play.source != Source::Djmax && !play.variant.is_empty() {
+                &play.variant
+            } else {
+                lang.text("不明")
+            };
+            ImageRow {
+                section: section.to_owned(),
+                game: play.source.label().to_owned(),
+                time: play
+                    .at
+                    .and_then(japan_time)
+                    .map_or_else(|| "—".into(), |t| t.format("%H:%M").to_string()),
+                level: levels
+                    .get(&history_key(play.source, &play.chart))
+                    .map_or_else(
+                        || "—".into(),
+                        |l| l.iter().cloned().collect::<Vec<_>>().join("  "),
+                    ),
+                title: play.title.clone(),
+                metadata: [
+                    play.artist.as_str(),
+                    &play.mode,
+                    if play.source == Source::Djmax {
+                        &play.variant
+                    } else {
+                        ""
+                    },
+                    lang.text(play.kind.label()),
+                    play.bmz_rule.map_or("", BmzRule::label),
+                    play.bmz_input.map_or("", |i| lang.text(i.label())),
+                ]
+                .into_iter()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join("  ·  "),
+                options: lang.format("オプション  {options}", &[("options", lang.text(options))]),
+                score: cells[0].0.clone(),
+                score_change: cells[0].1.clone(),
+                lamp: cells[1].0.clone(),
+                lamp_change: cells[1].1.clone(),
+                misses: cells[2].0.clone(),
+                misses_change: cells[2].1.clone(),
+            }
+        };
+        let mut rows = Vec::new();
+        if self.review_updates {
+            for (label, kind) in [("スコア更新", 0), ("クリア更新", 1), ("ミス数更新", 2)]
+            {
+                rows.extend(
+                    updates
+                        .iter()
+                        .filter(|u| match kind {
+                            0 => u.score.is_some(),
+                            1 => u.lamp.is_some(),
+                            _ => u.misses.is_some(),
+                        })
+                        .map(|u| make_row(u.play, lang.text(label))),
+                );
+            }
+        } else {
+            rows.extend(plays.iter().map(|p| make_row(p, "")));
+        }
+        let data = ImageData {
+            title: format!(
+                "{}  {}",
+                lang.text("日次振り返り"),
+                self.date.format("%Y/%m/%d")
+            ),
+            subtitle: format!(
+                "{}  ·  {}",
+                lang.text(self.filter.label()),
+                lang.text(if self.review_updates {
+                    "更新別"
+                } else {
+                    "プレー順"
+                })
+            ),
+            headers: vec![
+                "",
+                lang.text("ゲーム"),
+                lang.text("難易度表"),
+                lang.text("曲名"),
+                lang.text("スコア"),
+                lang.text("クリア"),
+                lang.text("ミス数"),
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            empty: lang
+                .text("該当するプレー・記録更新はありません。")
+                .to_owned(),
+            font: lang.font().to_owned(),
+            path: None,
+            rows,
+            stats_rows: None,
+            copy,
+        };
+        let name = format!("RhythStats-{}.png", self.date);
+        self.export_image(data, name, window, cx);
+    }
+
+    fn export_image(
+        &mut self,
+        data: ImageData,
+        name: String,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.image_busy {
+            return;
+        }
+        let copy = data.copy;
+        self.image_status = None;
+        self.image_busy = true;
+        self.image_copy = copy;
+        let sender = self.image_sender.clone();
+        if copy {
+            std::thread::spawn(move || {
+                let _ = sender.send(image_export::export(data).map_err(|e| format!("{e:#}")));
+            });
+        } else {
+            let directory = std::env::var_os("USERPROFILE")
+                .map(PathBuf::from)
+                .unwrap_or_default();
+            let prompt = cx.prompt_for_new_path(&directory, Some(&name));
+            cx.spawn_in(window, async move |this, cx| match prompt.await {
+                Ok(Ok(Some(path))) => {
+                    if !path
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+                    {
+                        let _ = this.update_in(cx, |state, _, cx| {
+                            state.image_busy = false;
+                            state.image_status = Some(
+                                state
+                                    .t("ファイル名の末尾を .png にしてください。")
+                                    .to_owned(),
+                            );
+                            cx.notify();
+                        });
+                        return;
+                    }
+                    let mut data = data;
+                    data.path = Some(path);
+                    std::thread::spawn(move || {
+                        let _ =
+                            sender.send(image_export::export(data).map_err(|e| format!("{e:#}")));
+                    });
+                }
+                result => {
+                    let _ = this.update_in(cx, |state, _, cx| {
+                        state.image_busy = false;
+                        if let Ok(Err(error)) = result {
+                            state.image_status = Some(state.config.language.format(
+                                "画像を作成できませんでした: {error}",
+                                &[("error", &error.to_string())],
+                            ));
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+    }
     fn history(&self, cx: &mut Context<Self>) -> Div {
+        let eligible = self
+            .data
+            .plays
+            .iter()
+            .filter(|play| self.bmz_history.matches(self.filter, play))
+            .collect::<Vec<_>>();
         let rows = self
             .data
             .plays
@@ -574,6 +845,15 @@ impl Dashboard {
                     && (!self.only_attempts || play.kind == Kind::Attempt)
             })
             .collect::<Vec<_>>();
+        let pages = rows.len().div_ceil(PAGE_SIZE);
+        let page = self.page.min(pages.saturating_sub(1));
+        let dates = rows
+            .iter()
+            .skip(page * PAGE_SIZE)
+            .take(PAGE_SIZE)
+            .filter_map(|play| play.at.and_then(japan_time).map(|at| at.date_naive()))
+            .collect::<BTreeSet<_>>();
+        let updates = daily_updates_for_dates(&eligible, &dates, self.config.review_include_first);
         column()
             .gap_4()
             .child(self.filters(false, cx))
@@ -598,7 +878,7 @@ impl Dashboard {
                             .format("{count} 件", &[("count", &rows.len().to_string())]),
                     )),
             )
-            .child(self.play_list(&rows, true, None, cx))
+            .child(self.play_list(&rows, true, Some(&updates), 4, cx))
     }
 
     fn play_list(
@@ -606,6 +886,7 @@ impl Dashboard {
         plays: &[&Play],
         dates: bool,
         updates: Option<&[DailyUpdate<'_>]>,
+        list_id: usize,
         cx: &mut Context<Self>,
     ) -> Div {
         if plays.is_empty() {
@@ -639,164 +920,141 @@ impl Dashboard {
                 body.child(pagination(page, pages, false, self.config.language, cx))
             })
             .child(
-                panel()
+                div()
+                    .id(("play-list-scroll", list_id))
+                    .w_full()
+                    .overflow_x_scroll()
                     .child(
-                        row()
-                            .px_4()
-                            .py_2()
-                            .gap_3()
-                            .border_b_1()
-                            .border_color(rgb(LINE))
+                        panel()
+                            .min_w(px(1040.))
                             .child(
-                                div()
-                                    .w(px(if dates { HISTORY_DATE_WIDTH } else { 47. }))
-                                    .flex_shrink_0(),
-                            )
-                            .child(
-                                muted(self.t("難易度表"))
-                                    .w(px(HISTORY_LEVEL_WIDTH))
-                                    .flex_shrink_0(),
-                            )
-                            .child(muted(self.t("曲名")).flex_1()),
-                    )
-                    .children(visible.iter().map(|play| {
-                        let at = play.at.and_then(japan_time).map_or_else(
-                            || "—".to_owned(),
-                            |time| {
-                                time.format(if dates { "%Y/%m/%d %H:%M" } else { "%H:%M" })
-                                    .to_string()
-                            },
-                        );
-                        let metric = play.metric().map_or_else(
-                            || "—".to_owned(),
-                            |score| {
-                                if matches!(play.source, Source::Ksm | Source::Osu) {
-                                    format!("{score:.0}")
-                                } else {
-                                    format!("{score:.2}%")
-                                }
-                            },
-                        );
-                        let lang = self.config.language;
-                        let lamp = play.lamp.as_ref().map_or("—", |lamp| lang.text(&lamp.name));
-                        let metadata = [
-                            play.source.label(),
-                            &play.artist,
-                            if dates && play.source == Source::Ksm {
-                                ""
-                            } else {
-                                &play.mode
-                            },
-                            if !dates && play.source == Source::Djmax {
-                                &play.variant
-                            } else {
-                                ""
-                            },
-                            "",
-                            if dates && play.kind == Kind::Attempt {
-                                ""
-                            } else {
-                                self.t(play.kind.label())
-                            },
-                            play.bmz_rule.map_or("", BmzRule::label),
-                            play.bmz_input.map_or("", |input| self.t(input.label())),
-                        ]
-                        .into_iter()
-                        .filter(|part| !part.is_empty())
-                        .collect::<Vec<_>>()
-                        .join("  ·  ");
-                        let mut details = column()
-                            .min_w_0()
-                            .flex_1()
-                            .child(div().truncate().child(play.title.clone()))
-                            .child(muted(metadata).truncate());
-                        let options = if !play.options.is_empty() {
-                            &play.options
-                        } else if play.source != Source::Djmax && !play.variant.is_empty() {
-                            &play.variant
-                        } else {
-                            self.t("不明")
-                        };
-                        details =
-                            details.child(muted(lang.format(
-                                "オプション  {options}",
-                                &[("options", lang.text(options))],
-                            )));
-                        if let Some(update) = updates.and_then(|items| {
-                            items.iter().find(|item| std::ptr::eq(item.play, *play))
-                        }) {
-                            let mut changes = Vec::new();
-                            if let Some((old, new)) = update.score {
-                                let format_score = |value: f64| {
-                                    if matches!(play.source, Source::Ksm | Source::Osu) {
-                                        format!("{value:.0}")
-                                    } else {
-                                        format!("{value:.2}%")
-                                    }
-                                };
-                                changes.push(format!(
-                                    "{}  {} → {}",
-                                    self.t("スコア更新"),
-                                    old.map_or_else(|| self.t("未記録").to_owned(), format_score),
-                                    format_score(new)
-                                ));
-                            }
-                            if let Some((old, new)) = update.lamp {
-                                changes.push(format!(
-                                    "{}  {} → {}",
-                                    self.t("クリア更新"),
-                                    old.map_or(self.t("未記録"), |lamp| lang.text(&lamp.name)),
-                                    lang.text(&new.name)
-                                ));
-                            }
-                            if let Some((old, new)) = update.misses {
-                                changes.push(format!(
-                                    "{}  {} → {new}",
-                                    self.t("ミス数更新"),
-                                    old.map_or_else(
-                                        || self.t("未記録").to_owned(),
-                                        |value| value.to_string()
+                                row()
+                                    .px_4()
+                                    .py_2()
+                                    .gap_3()
+                                    .border_b_1()
+                                    .border_color(rgb(LINE))
+                                    .child(
+                                        div()
+                                            .w(px(if dates { HISTORY_DATE_WIDTH } else { 47. }))
+                                            .flex_shrink_0(),
                                     )
-                                ));
-                            }
-                            details = details.children(changes.into_iter().map(muted));
-                        }
-                        row()
-                            .px_4()
-                            .py_3()
-                            .gap_3()
-                            .border_b_1()
-                            .border_color(rgb(LINE))
-                            .child(
-                                muted(at)
-                                    .w(px(if dates { HISTORY_DATE_WIDTH } else { 47. }))
-                                    .flex_shrink_0(),
+                                    .child(muted(self.t("ゲーム")).w(px(160.)).flex_shrink_0())
+                                    .child(
+                                        muted(self.t("難易度表"))
+                                            .w(px(HISTORY_LEVEL_WIDTH))
+                                            .flex_shrink_0(),
+                                    )
+                                    .child(muted(self.t("曲名")).flex_1().min_w_0())
+                                    .children(
+                                        [("スコア", 110.), ("クリア", 120.), ("ミス数", 100.)]
+                                            .into_iter()
+                                            .map(|(label, width)| {
+                                                muted(self.t(label))
+                                                    .w(px(width))
+                                                    .flex_shrink_0()
+                                                    .text_right()
+                                            }),
+                                    ),
                             )
-                            .child({
-                                let table_levels =
-                                    levels.get(&history_key(play.source, &play.chart));
-                                let mut difficulty = row()
-                                    .flex_wrap()
-                                    .gap_x_2()
-                                    .gap_y_1()
-                                    .w(px(HISTORY_LEVEL_WIDTH))
-                                    .flex_shrink_0();
-                                difficulty = if let Some(table_levels) = table_levels {
-                                    difficulty.children(table_levels.iter().cloned().map(muted))
+                            .children(visible.iter().map(|play| {
+                                let at = play.at.and_then(japan_time).map_or_else(
+                                    || "—".to_owned(),
+                                    |time| {
+                                        time.format(if dates { "%Y/%m/%d %H:%M" } else { "%H:%M" })
+                                            .to_string()
+                                    },
+                                );
+                                let lang = self.config.language;
+                                let update = updates.and_then(|items| {
+                                    items.iter().find(|item| std::ptr::eq(item.play, *play))
+                                });
+                                let cells = play_cells(play, update, lang);
+                                let metadata = [
+                                    play.artist.as_str(),
+                                    if dates && play.source == Source::Ksm {
+                                        ""
+                                    } else {
+                                        &play.mode
+                                    },
+                                    if !dates && play.source == Source::Djmax {
+                                        &play.variant
+                                    } else {
+                                        ""
+                                    },
+                                    "",
+                                    if dates && play.kind == Kind::Attempt {
+                                        ""
+                                    } else {
+                                        self.t(play.kind.label())
+                                    },
+                                    play.bmz_rule.map_or("", BmzRule::label),
+                                    play.bmz_input.map_or("", |input| self.t(input.label())),
+                                ]
+                                .into_iter()
+                                .filter(|part| !part.is_empty())
+                                .collect::<Vec<_>>()
+                                .join("  ·  ");
+                                let mut details = column()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(div().truncate().child(play.title.clone()))
+                                    .child(muted(metadata).truncate());
+                                let options = if !play.options.is_empty() {
+                                    &play.options
+                                } else if play.source != Source::Djmax && !play.variant.is_empty() {
+                                    &play.variant
                                 } else {
-                                    difficulty.child(muted("—"))
+                                    self.t("不明")
                                 };
-                                difficulty
-                            })
-                            .child(details)
-                            .child(div().w(px(90.)).flex_shrink_0().text_right().child(metric))
-                            .child(
-                                muted(lamp.to_owned())
-                                    .w(px(104.))
-                                    .flex_shrink_0()
-                                    .text_right(),
-                            )
-                    })),
+                                details = details.child(muted(lang.format(
+                                    "オプション  {options}",
+                                    &[("options", lang.text(options))],
+                                )));
+                                row()
+                                    .px_4()
+                                    .py_3()
+                                    .gap_3()
+                                    .border_b_1()
+                                    .border_color(rgb(LINE))
+                                    .child(
+                                        muted(at)
+                                            .w(px(if dates { HISTORY_DATE_WIDTH } else { 47. }))
+                                            .flex_shrink_0(),
+                                    )
+                                    .child(muted(play.source.label()).w(px(160.)).flex_shrink_0())
+                                    .child({
+                                        let table_levels =
+                                            levels.get(&history_key(play.source, &play.chart));
+                                        let mut difficulty = row()
+                                            .flex_wrap()
+                                            .gap_x_2()
+                                            .gap_y_1()
+                                            .w(px(HISTORY_LEVEL_WIDTH))
+                                            .flex_shrink_0();
+                                        difficulty = if let Some(table_levels) = table_levels {
+                                            difficulty
+                                                .children(table_levels.iter().cloned().map(muted))
+                                        } else {
+                                            difficulty.child(muted("—"))
+                                        };
+                                        difficulty
+                                    })
+                                    .child(details)
+                                    .children(cells.into_iter().zip([110., 120., 100.]).map(
+                                        |((value, change), width)| {
+                                            column()
+                                                .w(px(width))
+                                                .flex_shrink_0()
+                                                .text_right()
+                                                .child(div().child(value))
+                                                .when_some(change, |cell, change| {
+                                                    cell.child(muted(change))
+                                                })
+                                        },
+                                    ))
+                            })),
+                    ),
             )
     }
 
@@ -929,6 +1187,36 @@ impl Dashboard {
                 ),
             );
         }
+        let table_name = table.to_owned();
+        let mode_name = mode.to_owned();
+        body = body
+            .child(
+                row()
+                    .gap_2()
+                    .child(
+                        button("stats-image", 0, self.t("画像を保存"), false).on_click(
+                            cx.listener({
+                                let table = table_name.clone();
+                                let mode = mode_name.clone();
+                                move |state, _, window, cx| {
+                                    state.export_statistics(false, &table, &mode, window, cx);
+                                    cx.notify();
+                                }
+                            }),
+                        ),
+                    )
+                    .child(
+                        button("stats-image", 1, self.t("画像をコピー"), false).on_click(
+                            cx.listener(move |state, _, window, cx| {
+                                state.export_statistics(true, &table_name, &mode_name, window, cx);
+                                cx.notify();
+                            }),
+                        ),
+                    ),
+            )
+            .when_some(self.image_status.clone(), |body, status| {
+                body.child(muted(status))
+            });
         if levels.is_empty() {
             return body.child(
                 panel()
@@ -1132,6 +1420,139 @@ impl Dashboard {
             );
         }
         body.child(controls).child(list)
+    }
+
+    fn export_statistics(
+        &mut self,
+        copy: bool,
+        table: &str,
+        mode: &str,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.image_busy {
+            return;
+        }
+        let levels = stats::difficulties(
+            &self.data.charts,
+            &self.data.plays,
+            self.stats_filter,
+            self.bmz_stats,
+            table,
+            mode,
+        );
+        let lang = self.config.language;
+        let mut rows = Vec::new();
+        for level in levels {
+            let total = level.charts.len();
+            let distribution = level
+                .lamps
+                .iter()
+                .rev()
+                .map(|((_, name), count)| {
+                    format!(
+                        "{} {} ({:.0}%)",
+                        lang.text(name),
+                        count,
+                        *count as f64 * 100.0 / total as f64
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            let miss = level
+                .average_min_miss_percentage
+                .map_or_else(|| "—".to_owned(), |value| format!("{value:.2}%"));
+            let count = if level.miss_charts > 0 {
+                format!(
+                    "\n{}",
+                    lang.format("{count} 譜面", &[("count", &level.miss_charts.to_string())])
+                )
+            } else {
+                String::new()
+            };
+            rows.push(StatsImageRow {
+                cells: vec![
+                    lang.text(&level.level).to_owned(),
+                    level
+                        .average
+                        .map_or_else(|| "—".into(), |v| self.stats_filter.metric(v)),
+                    format!("{miss}{count}"),
+                    distribution,
+                ],
+                detail: false,
+            });
+            if self.expanded.as_deref() == Some(level.level.as_str()) {
+                for chart in level.charts {
+                    let lamp = chart.lamp.map_or_else(
+                        || {
+                            if chart.played {
+                                "ランプ不明"
+                            } else {
+                                "未記録"
+                            }
+                        },
+                        |lamp| lamp.name.as_str(),
+                    );
+                    rows.push(StatsImageRow {
+                        cells: vec![
+                            format!("{}\n{}", chart.title, chart.artist),
+                            chart
+                                .score
+                                .map_or_else(|| "—".into(), |v| self.stats_filter.metric(v)),
+                            chart
+                                .min_miss_percentage
+                                .map_or_else(|| "—".into(), |v| format!("{v:.2}%")),
+                            lang.text(lamp).to_owned(),
+                        ],
+                        detail: true,
+                    });
+                }
+            }
+        }
+        let mut subtitle = vec![
+            lang.text(self.stats_filter.label()).to_owned(),
+            if table.is_empty() {
+                lang.text("ゲーム内難易度").to_owned()
+            } else {
+                table.to_owned()
+            },
+            if mode.is_empty() {
+                lang.text("全モード").to_owned()
+            } else {
+                mode.to_owned()
+            },
+        ];
+        if self.stats_filter == Filter::Game(Source::Bmz) {
+            subtitle.push(
+                self.bmz_stats
+                    .rule
+                    .map_or(lang.text("すべて"), |rule| rule.label())
+                    .to_owned(),
+            );
+            subtitle.push(
+                self.bmz_stats
+                    .input
+                    .map_or(lang.text("すべて"), |input| lang.text(input.label()))
+                    .to_owned(),
+            );
+        }
+        let data = ImageData {
+            title: lang.text("難易度別統計").to_owned(),
+            subtitle: subtitle.join("  ·  "),
+            headers: ["難易度", "平均ベスト", "平均最小ミス率", "最高ランプの分布"]
+                .into_iter()
+                .map(|s| lang.text(s).to_owned())
+                .collect(),
+            empty: lang
+                .text("この条件で集計できる譜面はありません。")
+                .to_owned(),
+            font: lang.font().to_owned(),
+            path: None,
+            rows: Vec::new(),
+            stats_rows: Some(rows),
+            copy,
+        };
+        self.export_image(data, "RhythStats-statistics.png".to_owned(), window, cx);
     }
 
     fn settings(&self, cx: &mut Context<Self>) -> Div {
@@ -1499,6 +1920,23 @@ fn history_levels<'a>(
     charts: &'a [Chart],
     selected_tables: &BTreeSet<String>,
 ) -> HashMap<(Source, &'a str), BTreeSet<String>> {
+    let mut selected_names = selected_tables.clone();
+    for (symbol, table) in [
+        ("★", "発狂BMS難易度表"),
+        ("sl", "Satellite"),
+        ("st", "Stella"),
+    ] {
+        if selected_tables.contains(symbol) {
+            selected_names.insert(table.to_owned());
+        }
+    }
+    for chart in charts.iter().filter(|chart| {
+        chart.source.is_bms()
+            && !chart.symbol.trim().is_empty()
+            && selected_tables.contains(chart.symbol.trim())
+    }) {
+        selected_names.insert(chart.table.clone());
+    }
     let wanted = visible
         .iter()
         .map(|play| history_key(play.source, &play.chart))
@@ -1507,7 +1945,7 @@ fn history_levels<'a>(
     for chart in charts.iter().filter(|chart| {
         !chart.table.is_empty()
             && chart.table != "BMS Search"
-            && (selected_tables.is_empty() || selected_tables.contains(&chart.table))
+            && (selected_tables.is_empty() || selected_names.contains(&chart.table))
     }) {
         let key = history_key(chart.source, &chart.id);
         let level = chart.level.trim();
@@ -1523,6 +1961,65 @@ fn history_levels<'a>(
         result.entry(key).or_default().insert(label);
     }
     result
+}
+
+#[cfg(test)]
+mod history_level_tests {
+    use super::*;
+
+    #[test]
+    fn selected_symbols_match_bms_table_names_across_players() {
+        let play = Play {
+            source: Source::Beatoraja,
+            id: "play".into(),
+            chart: "hash".into(),
+            title: String::new(),
+            artist: String::new(),
+            mode: String::new(),
+            level: String::new(),
+            variant: String::new(),
+            options: String::new(),
+            misses: None,
+            total_notes: None,
+            bmz_rule: None,
+            bmz_input: None,
+            at: None,
+            score: None,
+            max_score: None,
+            accuracy: None,
+            lamp: None,
+            kind: Kind::Attempt,
+        };
+        let chart = Chart {
+            source: Source::Bmz,
+            id: "hash".into(),
+            title: String::new(),
+            artist: String::new(),
+            mode: String::new(),
+            level: "12".into(),
+            table: "Satellite".into(),
+            symbol: "sl".into(),
+        };
+        let charts = [chart];
+        let chosen = BTreeSet::from(["sl".to_owned()]);
+        let levels = history_levels(&[&play], &charts, &chosen);
+        assert_eq!(
+            levels.get(&history_key(play.source, &play.chart)),
+            Some(&BTreeSet::from(["sl12".to_owned()]))
+        );
+        let unrelated = BTreeSet::from(["st".to_owned()]);
+        assert!(history_levels(&[&play], &charts, &unrelated).is_empty());
+
+        let mut beatoraja_chart = charts[0].clone();
+        beatoraja_chart.source = Source::Beatoraja;
+        beatoraja_chart.symbol.clear();
+        beatoraja_chart.level = "sl12".into();
+        let levels = history_levels(&[&play], std::slice::from_ref(&beatoraja_chart), &chosen);
+        assert_eq!(
+            levels.get(&history_key(play.source, &play.chart)),
+            Some(&BTreeSet::from(["sl12".to_owned()]))
+        );
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1667,6 +2164,57 @@ fn pagination(
 
 fn column() -> Div {
     div().flex().flex_col()
+}
+
+fn play_cells(
+    play: &Play,
+    update: Option<&DailyUpdate<'_>>,
+    lang: Language,
+) -> [(String, Option<String>); 3] {
+    let score = |value: f64| {
+        if matches!(play.source, Source::Ksm | Source::Osu) {
+            format!("{value:.0}")
+        } else {
+            format!("{value:.2}%")
+        }
+    };
+    let missing = || lang.text("未記録").to_owned();
+    let score_change = update
+        .and_then(|u| u.score)
+        .map(|(old, new)| format!("{} → {}", old.map_or_else(missing, score), score(new)));
+    let lamp_change = update.and_then(|u| u.lamp).map(|(old, new)| {
+        format!(
+            "{} → {}",
+            old.map_or(lang.text("未記録"), |lamp| lang.text(&lamp.name)),
+            lang.text(&new.name)
+        )
+    });
+    let miss_change = update.and_then(|u| u.misses).map(|(old, new)| {
+        format!(
+            "{} → {}",
+            old.map_or_else(missing, |value| value.to_string()),
+            new
+        )
+    });
+    [
+        (
+            play.metric().map_or_else(|| "—".into(), score),
+            score_change,
+        ),
+        (
+            play.lamp
+                .as_ref()
+                .map_or("—", |lamp| lang.text(&lamp.name))
+                .to_owned(),
+            lamp_change,
+        ),
+        (
+            play.misses
+                .filter(|value| *value >= 0)
+                .map_or_else(|| "—".into(), |value| value.to_string()),
+            miss_change,
+        ),
+    ]
 }
 
 fn row() -> Div {

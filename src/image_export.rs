@@ -1,0 +1,70 @@
+use anyhow::{bail, Context, Result};
+use serde::Serialize;
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+};
+
+#[derive(Serialize)]
+pub struct ImageRow {
+    pub section: String,
+    pub game: String,
+    pub time: String,
+    pub level: String,
+    pub title: String,
+    pub metadata: String,
+    pub options: String,
+    pub score: String,
+    pub score_change: Option<String>,
+    pub lamp: String,
+    pub lamp_change: Option<String>,
+    pub misses: String,
+    pub misses_change: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct StatsImageRow {
+    pub cells: Vec<String>,
+    pub detail: bool,
+}
+
+#[derive(Serialize)]
+pub struct ImageData {
+    pub title: String,
+    pub subtitle: String,
+    pub headers: Vec<String>,
+    pub empty: String,
+    pub font: String,
+    pub path: Option<std::path::PathBuf>,
+    pub rows: Vec<ImageRow>,
+    pub stats_rows: Option<Vec<StatsImageRow>>,
+    pub copy: bool,
+}
+
+pub fn export(data: ImageData) -> Result<bool> {
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
+    let mut command = Command::new("powershell.exe");
+    command.args([
+        "-NoProfile",
+        "-NonInteractive",
+        "-STA",
+        "-Command",
+        include_str!("image_export.ps1"),
+    ]);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("PowerShell")?;
+    let bytes = serde_json::to_vec(&data)?;
+    child.stdin.take().context("stdin")?.write_all(&bytes)?;
+    let output = child.wait_with_output()?;
+    if !output.status.success() {
+        bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim() == "ok")
+}

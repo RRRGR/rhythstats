@@ -1,0 +1,103 @@
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+$reader = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), [System.Text.Encoding]::UTF8)
+$data = $reader.ReadToEnd() | ConvertFrom-Json
+$height = 152
+if ($null -ne $data.stats_rows) {
+    foreach ($r in $data.stats_rows) {
+        $lines = 1
+        foreach ($cell in $r.cells) { $lines = [Math]::Max($lines, @($cell -split "`n").Count) }
+        $height += 20 + 20 * $lines
+    }
+    if (@($data.stats_rows).Count -eq 0) { $height += 55 }
+}
+else {
+$lastSection = ''
+foreach ($r in $data.rows) {
+    if ($r.section -and $r.section -ne $lastSection) { $height += 36; $lastSection = $r.section }
+    $height += 86
+}
+if (@($data.rows).Count -eq 0) { $height += 55 }
+}
+if ($height -gt 30000) { throw 'The table is too long to create a single image.' }
+$bmp = New-Object System.Drawing.Bitmap(1200, $height)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+$g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
+$g.Clear([System.Drawing.ColorTranslator]::FromHtml('#10141e'))
+$white = [System.Drawing.Brushes]::White
+$muted = New-Object System.Drawing.SolidBrush([System.Drawing.ColorTranslator]::FromHtml('#a7b4ca'))
+$panel = New-Object System.Drawing.SolidBrush([System.Drawing.ColorTranslator]::FromHtml('#1a2232'))
+$line = New-Object System.Drawing.Pen([System.Drawing.ColorTranslator]::FromHtml('#303b50'))
+$normal = New-Object System.Drawing.Font($data.font, 12)
+$small = New-Object System.Drawing.Font($data.font, 10)
+$bold = New-Object System.Drawing.Font($data.font, 19, [System.Drawing.FontStyle]::Bold)
+$fmt = New-Object System.Drawing.StringFormat
+$fmt.Trimming = [System.Drawing.StringTrimming]::EllipsisCharacter
+$fmt.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
+function Draw([string]$text, $font, $brush, [float]$x, [float]$y, [float]$w, [float]$h) {
+    $g.DrawString($text, $font, $brush, (New-Object System.Drawing.RectangleF($x, $y, $w, $h)), $fmt)
+}
+Draw $data.title $bold $white 24 18 1150 40
+Draw $data.subtitle $small $muted 24 61 1150 24
+$g.FillRectangle($panel, 16, 96, 1168, $height - 112)
+if ($null -ne $data.stats_rows) {
+    $x = @(24, 465, 635, 815)
+    $widths = @(425, 155, 165, 350)
+    for ($i = 0; $i -lt 4; $i++) { Draw $data.headers[$i] $small $muted $x[$i] 108 $widths[$i] 22 }
+    $y = 140
+    foreach ($r in $data.stats_rows) {
+        $lines = 1
+        foreach ($cell in $r.cells) { $lines = [Math]::Max($lines, @($cell -split "`n").Count) }
+        $rowHeight = 20 + 20 * $lines
+        $g.DrawLine($line, 24, $y, 1176, $y)
+        for ($i = 0; $i -lt 4; $i++) {
+            $textX = $x[$i]
+            if ($r.detail -and $i -eq 0) { $textX += 16 }
+            $lineY = $y + 8
+            foreach ($part in ($r.cells[$i] -split "`n")) {
+                Draw $part $small $white $textX $lineY ($widths[$i] - ($textX - $x[$i])) 20
+                $lineY += 20
+            }
+        }
+        $y += $rowHeight
+    }
+    if (@($data.stats_rows).Count -eq 0) { Draw $data.empty $normal $muted 24 $y 1100 30 }
+}
+else {
+Draw $data.headers[0] $small $muted 24 108 65 22
+Draw $data.headers[1] $small $muted 90 108 150 22
+Draw $data.headers[2] $small $muted 250 108 150 22
+Draw $data.headers[3] $small $muted 410 108 320 22
+Draw $data.headers[4] $small $muted 745 108 130 22
+Draw $data.headers[5] $small $muted 885 108 150 22
+Draw $data.headers[6] $small $muted 1045 108 130 22
+$y = 140
+$lastSection = ''
+foreach ($r in $data.rows) {
+    if ($r.section -and $r.section -ne $lastSection) {
+        Draw $r.section $normal $white 24 $y 1100 28
+        $y += 36
+        $lastSection = $r.section
+    }
+    $g.DrawLine($line, 24, $y, 1176, $y)
+    Draw $r.time $small $muted 24 ($y+8) 65 22
+    Draw $r.game $small $muted 90 ($y+8) 150 40
+    Draw $r.level $small $muted 250 ($y+8) 150 22
+    Draw $r.title $normal $white 410 ($y+6) 320 24
+    Draw $r.metadata $small $muted 410 ($y+30) 320 20
+    Draw $r.options $small $muted 410 ($y+50) 320 20
+    Draw $r.score $normal $white 745 ($y+8) 130 24
+    Draw $r.score_change $small $muted 745 ($y+33) 130 40
+    Draw $r.lamp $small $white 885 ($y+8) 150 24
+    Draw $r.lamp_change $small $muted 885 ($y+33) 150 40
+    Draw $r.misses $normal $white 1045 ($y+8) 130 24
+    Draw $r.misses_change $small $muted 1045 ($y+33) 130 40
+    $y += 86
+}
+if (@($data.rows).Count -eq 0) { Draw $data.empty $normal $muted 24 $y 1100 30 }
+}
+if ($data.copy) { [System.Windows.Forms.Clipboard]::SetImage($bmp) } else { $bmp.Save($data.path, [System.Drawing.Imaging.ImageFormat]::Png) }
+$g.Dispose(); $bmp.Dispose(); $muted.Dispose(); $panel.Dispose(); $line.Dispose(); $normal.Dispose(); $small.Dispose(); $bold.Dispose(); $fmt.Dispose()
+[Console]::Out.Write('ok')
+

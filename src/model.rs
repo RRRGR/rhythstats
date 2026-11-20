@@ -296,6 +296,17 @@ pub fn daily_updates<'a>(
     date: NaiveDate,
     include_first: bool,
 ) -> Vec<DailyUpdate<'a>> {
+    daily_updates_for_dates(data, &BTreeSet::from([date]), include_first)
+}
+
+pub fn daily_updates_for_dates<'a>(
+    data: &[&'a Play],
+    dates: &BTreeSet<NaiveDate>,
+    include_first: bool,
+) -> Vec<DailyUpdate<'a>> {
+    let Some(date) = dates.last().copied() else {
+        return Vec::new();
+    };
     #[derive(Default)]
     struct Best<'a> {
         score: Option<f64>,
@@ -335,7 +346,8 @@ pub fn daily_updates<'a>(
             (best.misses.is_some_and(|old| new < old) || first).then_some((best.misses, new))
         });
         best.seen = true;
-        if day == date && (score_update.is_some() || lamp_update.is_some() || miss_update.is_some())
+        if dates.contains(&day)
+            && (score_update.is_some() || lamp_update.is_some() || miss_update.is_some())
         {
             updates.push(DailyUpdate {
                 play,
