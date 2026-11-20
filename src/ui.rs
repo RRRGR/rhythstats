@@ -365,6 +365,7 @@ impl Dashboard {
         persisted.stats_mode.clone_from(&self.config.stats_mode);
         persisted.stats_bmz_rule = self.config.stats_bmz_rule;
         persisted.stats_bmz_input = self.config.stats_bmz_input;
+        persisted.review_include_first = self.config.review_include_first;
         persisted
             .history_table
             .clone_from(&self.config.history_table);
@@ -383,8 +384,22 @@ impl Dashboard {
             .iter()
             .filter(|play| self.filter.matches(play.source))
             .collect::<Vec<_>>();
-        let summary = summarize(&eligible, self.date);
-        let updates = daily_updates(&eligible, self.date);
+        let mut summary = summarize(&eligible, self.date);
+        let updates = daily_updates(&eligible, self.date, self.config.review_include_first);
+        if self.config.review_include_first {
+            summary.score_improvements = updates
+                .iter()
+                .filter(|u| u.score.is_some())
+                .map(|u| (u.play.source, &u.play.chart))
+                .collect::<HashSet<_>>()
+                .len();
+            summary.lamp_improvements = updates
+                .iter()
+                .filter(|u| u.lamp.is_some())
+                .map(|u| (u.play.source, &u.play.chart))
+                .collect::<HashSet<_>>()
+                .len();
+        }
         let day = |play: &Play| play.at.and_then(japan_time).map(|time| time.date_naive());
         let rows = eligible
             .iter()
@@ -400,6 +415,27 @@ impl Dashboard {
         let mut controls = row()
             .flex_wrap()
             .gap_2()
+            .child(
+                button(
+                    "include-first",
+                    0,
+                    format!(
+                        "{}  {}",
+                        if self.config.review_include_first {
+                            "✓"
+                        } else {
+                            "□"
+                        },
+                        self.t("初回記録を更新に含める")
+                    ),
+                    self.config.review_include_first,
+                )
+                .on_click(cx.listener(|state, _, _, cx| {
+                    state.config.review_include_first = !state.config.review_include_first;
+                    state.persist_preferences();
+                    cx.notify();
+                })),
+            )
             .child(
                 button("date", 0, self.t("前日"), false).on_click(cx.listener(
                     |state, _, _, cx| {
@@ -701,7 +737,7 @@ impl Dashboard {
                                 changes.push(format!(
                                     "{}  {} → {}",
                                     self.t("スコア更新"),
-                                    format_score(old),
+                                    old.map_or_else(|| self.t("未記録").to_owned(), format_score),
                                     format_score(new)
                                 ));
                             }
@@ -709,12 +745,19 @@ impl Dashboard {
                                 changes.push(format!(
                                     "{}  {} → {}",
                                     self.t("クリア更新"),
-                                    lang.text(&old.name),
+                                    old.map_or(self.t("未記録"), |lamp| lang.text(&lamp.name)),
                                     lang.text(&new.name)
                                 ));
                             }
                             if let Some((old, new)) = update.misses {
-                                changes.push(format!("{}  {old} → {new}", self.t("ミス数更新")));
+                                changes.push(format!(
+                                    "{}  {} → {new}",
+                                    self.t("ミス数更新"),
+                                    old.map_or_else(
+                                        || self.t("未記録").to_owned(),
+                                        |value| value.to_string()
+                                    )
+                                ));
                             }
                             details = details.children(changes.into_iter().map(muted));
                         }

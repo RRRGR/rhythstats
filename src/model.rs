@@ -219,6 +219,7 @@ pub struct Config {
     pub stats_bmz_rule: Option<BmzRule>,
     #[serde(default)]
     pub stats_bmz_input: Option<BmzInput>,
+    pub review_include_first: bool,
 }
 
 impl Default for Config {
@@ -256,6 +257,7 @@ impl Default for Config {
             stats_mode: String::new(),
             stats_bmz_rule: None,
             stats_bmz_input: None,
+            review_include_first: true,
         }
     }
 }
@@ -282,19 +284,24 @@ pub struct Review {
 /// Improvements made by one dated record, compared with the best before it.
 pub struct DailyUpdate<'a> {
     pub play: &'a Play,
-    pub score: Option<(f64, f64)>,
-    pub lamp: Option<(&'a Lamp, &'a Lamp)>,
-    pub misses: Option<(i64, i64)>,
+    pub score: Option<(Option<f64>, f64)>,
+    pub lamp: Option<(Option<&'a Lamp>, &'a Lamp)>,
+    pub misses: Option<(Option<i64>, i64)>,
 }
 
 /// Compare records in chronological order, including earlier plays on the same day.
 /// Snapshot records do not represent dated plays and cannot establish a prior best.
-pub fn daily_updates<'a>(data: &[&'a Play], date: NaiveDate) -> Vec<DailyUpdate<'a>> {
+pub fn daily_updates<'a>(
+    data: &[&'a Play],
+    date: NaiveDate,
+    include_first: bool,
+) -> Vec<DailyUpdate<'a>> {
     #[derive(Default)]
     struct Best<'a> {
         score: Option<f64>,
         lamp: Option<&'a Lamp>,
         misses: Option<i64>,
+        seen: bool,
     }
 
     let mut records = data
@@ -317,9 +324,17 @@ pub fn daily_updates<'a>(data: &[&'a Play], date: NaiveDate) -> Vec<DailyUpdate<
         let score = play.metric().filter(|value| value.is_finite());
         let lamp = play.lamp.as_ref();
         let misses = play.misses.filter(|value| *value >= 0);
-        let score_update = best.score.zip(score).filter(|(old, new)| new > old);
-        let lamp_update = best.lamp.zip(lamp).filter(|(old, new)| new.rank > old.rank);
-        let miss_update = best.misses.zip(misses).filter(|(old, new)| new < old);
+        let first = include_first && !best.seen;
+        let score_update = score.and_then(|new| {
+            (best.score.is_some_and(|old| new > old) || first).then_some((best.score, new))
+        });
+        let lamp_update = lamp.and_then(|new| {
+            (best.lamp.is_some_and(|old| new.rank > old.rank) || first).then_some((best.lamp, new))
+        });
+        let miss_update = misses.and_then(|new| {
+            (best.misses.is_some_and(|old| new < old) || first).then_some((best.misses, new))
+        });
+        best.seen = true;
         if day == date && (score_update.is_some() || lamp_update.is_some() || miss_update.is_some())
         {
             updates.push(DailyUpdate {
@@ -437,17 +452,28 @@ mod tests {
         let updates = daily_updates(
             &data.iter().collect::<Vec<_>>(),
             NaiveDate::from_ymd_opt(1970, 1, 2).unwrap(),
+            false,
         );
         assert_eq!(updates.len(), 2);
-        assert_eq!(updates[0].score, Some((50.0, 70.0)));
-        assert_eq!(updates[0].misses, Some((20, 10)));
+        assert_eq!(updates[0].score, Some((Some(50.0), 70.0)));
+        assert_eq!(updates[0].misses, Some((Some(20), 10)));
         assert_eq!(
-            updates[0].lamp.map(|(old, new)| (old.rank, new.rank)),
+            updates[0]
+                .lamp
+                .map(|(old, new)| (old.unwrap().rank, new.rank)),
             Some((1, 2))
         );
-        assert_eq!(updates[1].score, Some((70.0, 80.0)));
-        assert_eq!(updates[1].misses, Some((10, 8)));
+        assert_eq!(updates[1].score, Some((Some(70.0), 80.0)));
+        assert_eq!(updates[1].misses, Some((Some(10), 8)));
         assert!(updates[1].lamp.is_none());
+        let first = [&data[2]];
+        let date = NaiveDate::from_ymd_opt(1970, 1, 2).unwrap();
+        assert!(daily_updates(&first, date, false).is_empty());
+        let included = daily_updates(&first, date, true);
+        assert_eq!(included.len(), 1);
+        assert_eq!(included[0].score, Some((None, 70.0)));
+        assert_eq!(included[0].misses, Some((None, 10)));
+        assert!(matches!(included[0].lamp, Some((None, _))));
     }
 
     #[test]

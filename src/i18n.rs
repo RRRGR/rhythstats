@@ -143,6 +143,7 @@ const CATALOG: &[(&str, [&str; 5])] = &[
     ("日次振り返り", ["Daily review", "일일 돌아보기", "每日回顾", "每日回顧", "Daglig översikt"]),
     ("プレー順", ["Play order", "플레이 순서", "游玩顺序", "遊玩次序", "Spelordning"]),
     ("更新別", ["By improvement", "갱신별", "按更新分类", "按更新分類", "Efter förbättring"]),
+    ("初回記録を更新に含める", ["Include first records as improvements", "첫 기록을 갱신에 포함", "将首次记录计入更新", "將首次紀錄計入更新", "Räkna första resultat som förbättring"]),
     ("スコア更新", ["Score improvements", "점수 갱신", "分数更新", "分數更新", "Poängförbättringar"]),
     ("クリア更新", ["Clear improvements", "클리어 갱신", "通关更新", "通關更新", "Klarandeförbättringar"]),
     ("ミス数更新", ["Miss improvements", "미스 수 갱신", "失误数更新", "失誤數更新", "Förbättrat missantal"]),
