@@ -267,6 +267,7 @@ mod tests {
             mode: "7K".into(),
             level: "1".into(),
             table: "Satellite".into(),
+            symbol: "sl".into(),
         };
         let play = |source, id: &str, accuracy, rank| Play {
             source,

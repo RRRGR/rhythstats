@@ -165,7 +165,14 @@ fn beatoraja_options(option: Option<i64>) -> String {
     }
     result
 }
-fn chart(source: Source, id: String, meta: &Meta, table: String, level: String) -> Chart {
+fn chart(
+    source: Source,
+    id: String,
+    meta: &Meta,
+    table: String,
+    level: String,
+    symbol: String,
+) -> Chart {
     Chart {
         source,
         id,
@@ -174,6 +181,7 @@ fn chart(source: Source, id: String, meta: &Meta, table: String, level: String) 
         mode: meta.mode.clone(),
         level,
         table,
+        symbol,
     }
 }
 fn id_for(sha: &str, md5: &str, hashes: &HashMap<String, String>) -> String {
@@ -225,12 +233,19 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
         hashes.insert(md5.to_ascii_lowercase(), sha.clone());
         meta.entry(sha.clone()).or_insert_with(|| m.clone());
         if library_seen.insert(sha.clone()) {
-            out.charts
-                .push(chart(Source::Bmz, sha, &m, String::new(), m.level.clone()));
+            out.charts.push(chart(
+                Source::Bmz,
+                sha,
+                &m,
+                String::new(),
+                m.level.clone(),
+                String::new(),
+            ));
         }
     }
     let mut seen = HashSet::new();
-    let mut q=db.prepare("SELECT t.name,e.level,e.sha256,e.md5,e.title,e.artist FROM difficulty_table_entries e JOIN difficulty_tables t ON t.id=e.table_id")?;
+    let symbol = column(&db, "difficulty_tables", "symbol")?;
+    let mut q=db.prepare(&format!("SELECT t.name,e.level,e.sha256,e.md5,e.title,e.artist,{symbol} FROM difficulty_table_entries e JOIN difficulty_tables t ON t.id=e.table_id"))?;
     for row in q.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -239,9 +254,10 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
             r.get::<_, String>(5)?,
+            r.get::<_, Option<String>>(6)?,
         ))
     })? {
-        let (table, level, sha, md5, title, artist) = row?;
+        let (table, level, sha, md5, title, artist, symbol) = row?;
         let id = id_for(&sha, &md5, &hashes);
         if id.is_empty() || !seen.insert((table.clone(), id.clone())) {
             continue;
@@ -251,7 +267,14 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
             artist,
             ..Default::default()
         });
-        out.charts.push(chart(Source::Bmz, id, &m, table, level));
+        out.charts.push(chart(
+            Source::Bmz,
+            id,
+            &m,
+            table,
+            level,
+            symbol.unwrap_or_default(),
+        ));
     }
     let profile = if profile.is_empty() {
         "default"
@@ -346,8 +369,9 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
                     min_bp.or(misses)
                 }),
                 options: [
-                    ("Arrange", arrange),
-                    ("Arrange 2P", arrange2),
+                    ("1P", arrange),
+                    ("2P", arrange2),
+                    ("LN", Some(ln)),
                     ("Gauge", gauge),
                     ("Assist", assist),
                     ("Double", applied_double),
@@ -440,6 +464,7 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
                 &m,
                 String::new(),
                 m.level.clone(),
+                String::new(),
             ));
             slot.insert(m);
         }
@@ -481,6 +506,7 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
                                     &m,
                                     table.clone(),
                                     level.clone(),
+                                    String::new(),
                                 ));
                             }
                         }

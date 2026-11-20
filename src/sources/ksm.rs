@@ -80,6 +80,7 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
             mode: row[2].clone(),
             level: row[0].clone(),
             table: "OS/US v5".into(),
+            symbol: String::new(),
         });
         out.charts.push(Chart {
             source: Source::Ksm,
@@ -89,6 +90,7 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
             mode: row[2].clone(),
             level: row[3].clone(),
             table: String::new(),
+            symbol: String::new(),
         });
     }
     let mut unknown = 0usize;
@@ -182,6 +184,7 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
                 mode: mode.clone(),
                 level: chart_level.clone(),
                 table: String::new(),
+                symbol: String::new(),
             });
             id
         };

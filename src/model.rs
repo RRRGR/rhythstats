@@ -166,6 +166,8 @@ pub struct Chart {
     pub mode: String,
     pub level: String,
     pub table: String,
+    #[serde(default)]
+    pub symbol: String,
 }
 
 #[derive(Default)]

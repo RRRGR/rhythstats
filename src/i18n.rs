@@ -163,6 +163,7 @@ const CATALOG: &[(&str, [&str; 5])] = &[
     ("該当するプレー・記録更新はありません。", ["No matching plays or record updates.", "일치하는 플레이 또는 기록 갱신이 없습니다.", "没有符合条件的游玩或记录更新。", "沒有符合條件的遊玩或紀錄更新。", "Inga matchande spel eller rekorduppdateringar."]),
     ("ゲーム内難易度", ["In-game difficulty", "게임 내 난이도", "游戏内难度", "遊戲內難度", "Svårighetsgrad i spelet"]),
     ("難易度表", ["Difficulty table", "난이도표", "难度表", "難度表", "Svårighetstabell"]),
+    ("曲名", ["Song title", "곡 제목", "曲名", "曲名", "Låttitel"]),
     ("全モード", ["All modes", "모든 모드", "所有模式", "所有模式", "Alla lägen"]),
     ("この条件で集計できる譜面はありません。", ["No charts match these filters.", "이 조건에 맞는 채보가 없습니다.", "没有符合条件的谱面。", "沒有符合條件的譜面。", "Inga banor matchar filtren."]),
     ("難易度", ["Difficulty", "난이도", "难度", "難度", "Svårighetsgrad"]),

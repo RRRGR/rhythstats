@@ -1,6 +1,6 @@
 use crate::{
     i18n::Language,
-    model::{japan_time, summarize, today, BmzInput, BmzRule, Config, Kind, Play, Source},
+    model::{japan_time, summarize, today, BmzInput, BmzRule, Chart, Config, Kind, Play, Source},
     startup,
     stats::{self, BmzFilter, Filter},
     worker::{self, Command, Data},
@@ -11,7 +11,7 @@ use gpui::{
     PathPromptOptions, Stateful, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
     sync::mpsc::{Receiver, Sender, TryRecvError},
     time::Duration,
@@ -25,6 +25,8 @@ const TEXT: u32 = 0xeaf0fa;
 const MUTED: u32 = 0xa7b4ca;
 const ACCENT: u32 = 0xa8eac9;
 const PAGE_SIZE: usize = 40;
+const HISTORY_DATE_WIDTH: f32 = 125.;
+const HISTORY_LEVEL_WIDTH: f32 = 128.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -488,93 +490,134 @@ impl Dashboard {
         }
         let pages = plays.len().div_ceil(PAGE_SIZE);
         let page = self.page.min(pages - 1);
+        let visible = &plays[page * PAGE_SIZE..((page + 1) * PAGE_SIZE).min(plays.len())];
+        let levels = if dates {
+            history_levels(visible, &self.data.charts)
+        } else {
+            HashMap::new()
+        };
         column()
             .gap_3()
             .child(pagination(page, pages, false, self.config.language, cx))
             .child(
-                panel().children(
-                    plays
-                        .iter()
-                        .skip(page * PAGE_SIZE)
-                        .take(PAGE_SIZE)
-                        .map(|play| {
-                            let at = play.at.and_then(japan_time).map_or_else(
-                                || "—".to_owned(),
-                                |time| {
-                                    time.format(if dates { "%Y/%m/%d %H:%M" } else { "%H:%M" })
-                                        .to_string()
-                                },
-                            );
-                            let metric = play.metric().map_or_else(
-                                || "—".to_owned(),
-                                |score| {
-                                    if matches!(play.source, Source::Ksm | Source::Osu) {
-                                        format!("{score:.0}")
-                                    } else {
-                                        format!("{score:.2}%")
-                                    }
-                                },
-                            );
-                            let lang = self.config.language;
-                            let lamp =
-                                play.lamp.as_ref().map_or("—", |lamp| lang.text(&lamp.name));
-                            let metadata = [
-                                play.source.label(),
-                                &play.artist,
-                                &play.mode,
-                                if play.source == Source::Djmax {
-                                    &play.variant
-                                } else {
-                                    ""
-                                },
-                                lang.text(&play.level),
-                                self.t(play.kind.label()),
-                                play.bmz_rule.map_or("", BmzRule::label),
-                                play.bmz_input.map_or("", |input| self.t(input.label())),
-                            ]
-                            .into_iter()
-                            .filter(|part| !part.is_empty())
-                            .collect::<Vec<_>>()
-                            .join("  ·  ");
-                            let mut details = column()
-                                .min_w_0()
-                                .flex_1()
-                                .child(div().truncate().child(play.title.clone()))
-                                .child(muted(metadata).truncate());
-                            if dates {
-                                let options = if !play.options.is_empty() {
-                                    &play.options
-                                } else if play.source != Source::Djmax && !play.variant.is_empty() {
-                                    &play.variant
-                                } else {
-                                    self.t("不明")
-                                };
-                                details = details.child(muted(lang.format(
-                                    "オプション  {options}",
-                                    &[("options", lang.text(options))],
-                                )));
-                            }
+                panel()
+                    .when(dates, |panel| {
+                        panel.child(
                             row()
                                 .px_4()
-                                .py_3()
+                                .py_2()
                                 .gap_3()
                                 .border_b_1()
                                 .border_color(rgb(LINE))
+                                .child(div().w(px(HISTORY_DATE_WIDTH)).flex_shrink_0())
                                 .child(
-                                    muted(at)
-                                        .w(px(if dates { 125. } else { 47. }))
+                                    muted(self.t("難易度表"))
+                                        .w(px(HISTORY_LEVEL_WIDTH))
                                         .flex_shrink_0(),
                                 )
-                                .child(details)
-                                .child(div().w(px(90.)).flex_shrink_0().text_right().child(metric))
-                                .child(
-                                    muted(lamp.to_owned())
-                                        .w(px(104.))
-                                        .flex_shrink_0()
-                                        .text_right(),
-                                )
-                        }),
-                ),
+                                .child(muted(self.t("曲名")).flex_1()),
+                        )
+                    })
+                    .children(visible.iter().map(|play| {
+                        let at = play.at.and_then(japan_time).map_or_else(
+                            || "—".to_owned(),
+                            |time| {
+                                time.format(if dates { "%Y/%m/%d %H:%M" } else { "%H:%M" })
+                                    .to_string()
+                            },
+                        );
+                        let metric = play.metric().map_or_else(
+                            || "—".to_owned(),
+                            |score| {
+                                if matches!(play.source, Source::Ksm | Source::Osu) {
+                                    format!("{score:.0}")
+                                } else {
+                                    format!("{score:.2}%")
+                                }
+                            },
+                        );
+                        let lang = self.config.language;
+                        let lamp = play.lamp.as_ref().map_or("—", |lamp| lang.text(&lamp.name));
+                        let metadata = [
+                            play.source.label(),
+                            &play.artist,
+                            if dates && play.source == Source::Ksm {
+                                ""
+                            } else {
+                                &play.mode
+                            },
+                            if !dates && play.source == Source::Djmax {
+                                &play.variant
+                            } else {
+                                ""
+                            },
+                            if dates { "" } else { lang.text(&play.level) },
+                            if dates && play.kind == Kind::Attempt {
+                                ""
+                            } else {
+                                self.t(play.kind.label())
+                            },
+                            play.bmz_rule.map_or("", BmzRule::label),
+                            play.bmz_input.map_or("", |input| self.t(input.label())),
+                        ]
+                        .into_iter()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("  ·  ");
+                        let mut details = column()
+                            .min_w_0()
+                            .flex_1()
+                            .child(div().truncate().child(play.title.clone()))
+                            .child(muted(metadata).truncate());
+                        if dates {
+                            let options = if !play.options.is_empty() {
+                                &play.options
+                            } else if play.source != Source::Djmax && !play.variant.is_empty() {
+                                &play.variant
+                            } else {
+                                self.t("不明")
+                            };
+                            details = details.child(muted(lang.format(
+                                "オプション  {options}",
+                                &[("options", lang.text(options))],
+                            )));
+                        }
+                        row()
+                            .px_4()
+                            .py_3()
+                            .gap_3()
+                            .border_b_1()
+                            .border_color(rgb(LINE))
+                            .child(
+                                muted(at)
+                                    .w(px(if dates { HISTORY_DATE_WIDTH } else { 47. }))
+                                    .flex_shrink_0(),
+                            )
+                            .when(dates, |item| {
+                                let table_levels =
+                                    levels.get(&history_key(play.source, &play.chart));
+                                let mut difficulty = row()
+                                    .flex_wrap()
+                                    .gap_x_2()
+                                    .gap_y_1()
+                                    .w(px(HISTORY_LEVEL_WIDTH))
+                                    .flex_shrink_0();
+                                difficulty = if let Some(table_levels) = table_levels {
+                                    difficulty.children(table_levels.iter().cloned().map(muted))
+                                } else {
+                                    difficulty.child(muted("—"))
+                                };
+                                item.child(difficulty)
+                            })
+                            .child(details)
+                            .child(div().w(px(90.)).flex_shrink_0().text_right().child(metric))
+                            .child(
+                                muted(lamp.to_owned())
+                                    .w(px(104.))
+                                    .flex_shrink_0()
+                                    .text_right(),
+                            )
+                    })),
             )
     }
 
@@ -1164,6 +1207,39 @@ impl Render for Dashboard {
                     .child(content),
             )
     }
+}
+
+fn history_key(source: Source, chart: &str) -> (Source, &str) {
+    (if source.is_bms() { Source::Bmz } else { source }, chart)
+}
+
+fn history_levels<'a>(
+    visible: &[&'a Play],
+    charts: &'a [Chart],
+) -> HashMap<(Source, &'a str), BTreeSet<String>> {
+    let wanted = visible
+        .iter()
+        .map(|play| history_key(play.source, &play.chart))
+        .collect::<HashSet<_>>();
+    let mut result = HashMap::<_, BTreeSet<_>>::new();
+    for chart in charts
+        .iter()
+        .filter(|chart| !chart.table.is_empty() && chart.table != "BMS Search")
+    {
+        let key = history_key(chart.source, &chart.id);
+        let level = chart.level.trim();
+        if !wanted.contains(&key) || level.is_empty() {
+            continue;
+        }
+        let symbol = chart.symbol.trim();
+        let label = if symbol.is_empty() || level.starts_with(symbol) {
+            level.to_owned()
+        } else {
+            format!("{symbol}{level}")
+        };
+        result.entry(key).or_default().insert(label);
+    }
+    result
 }
 
 #[derive(Clone, Copy)]
