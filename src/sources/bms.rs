@@ -99,6 +99,7 @@ fn make_play(meta: &HashMap<String, Meta>, record: RecordedScore) -> Play {
         variant,
         at: (at > 0).then_some(at),
         score,
+        exscore: None,
         max_score: (max > 0).then_some(max),
         accuracy: score
             .filter(|_| max > 0)

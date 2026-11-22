@@ -228,6 +228,7 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
                 variant: options.to_owned(),
                 at: None,
                 score,
+                exscore: None,
                 max_score,
                 accuracy,
                 // A stored full combo or perfect proves a minimum of zero errors.

@@ -1,0 +1,11 @@
+{
+  "overlay": false,
+  "obs_address": "",
+  "scenes": {
+    "select": { "scene": "選曲", "sources": {} },
+    "play": { "scene": "プレー", "sources": {} },
+    "result": { "scene": "リザルト", "sources": {} }
+  },
+  "discord": false,
+  "mobile_bind": ""
+}

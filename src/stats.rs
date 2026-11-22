@@ -42,7 +42,7 @@ impl Filter {
     }
 
     pub fn metric(self, value: f64) -> String {
-        if self == Self::Game(Source::Ksm) {
+        if matches!(self, Self::Game(Source::Ksm | Source::Sdvx)) {
             format!("{value:.0}")
         } else {
             format!("{value:.2}%")
@@ -285,6 +285,7 @@ mod tests {
             bmz_input: (id == "a" && source == Source::Bmz).then_some(BmzInput::Keyboard),
             at: None,
             score: None,
+            exscore: None,
             max_score: (id == "a").then_some(200),
             accuracy: Some(accuracy),
             lamp: Some(Lamp {

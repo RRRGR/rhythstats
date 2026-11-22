@@ -306,7 +306,7 @@ pub fn read(root: &Path) -> Result<Import> {
             source: Source::Rizu, id: format!("play:{id}"), chart,
             title: m.title, artist: m.artist, mode: m.mode, level: m.level,
             variant: format!("user {user} / rate {rate} / mode {mode} / {modifiers} / nearest {nearest} / tap {tap} / timings {timings:?} / subtimings {subtimings:?} / healths {healths:?} / custom {custom} / const {constant} / rate type {rate_type}"),
-            at: (at > 0).then_some(at), score: None, max_score: None,
+            at: (at > 0).then_some(at), score: None, exscore: None, max_score: None,
             accuracy: if valid { normalized_accuracy(sigma) } else { None },
             lamp: valid.then(|| Lamp { rank: if pass != 0 { 1 } else { 0 }, name: if pass != 0 { "Passed" } else { "Failed" }.into() }),
             kind: Kind::Attempt,

@@ -3,6 +3,10 @@
 mod i18n;
 mod image_export;
 mod model;
+mod sdvx_discord;
+mod sdvx_mobile;
+mod sdvx_reports;
+mod sdvx_stream;
 mod sources;
 mod startup;
 mod stats;

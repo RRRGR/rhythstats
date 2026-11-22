@@ -14,16 +14,18 @@ pub enum Source {
     Osu,
     Djmax,
     Rizu,
+    Sdvx,
 }
 
 impl Source {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Bmz,
         Self::Beatoraja,
         Self::Ksm,
         Self::Osu,
         Self::Djmax,
         Self::Rizu,
+        Self::Sdvx,
     ];
 
     pub fn label(self) -> &'static str {
@@ -34,6 +36,7 @@ impl Source {
             Self::Osu => "osu! stable",
             Self::Djmax => "DJMAX RESPECT V",
             Self::Rizu => "Rizu",
+            Self::Sdvx => "SOUND VOLTEX",
         }
     }
 
@@ -130,6 +133,8 @@ pub struct Play {
     pub bmz_input: Option<BmzInput>,
     pub at: Option<i64>,
     pub score: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exscore: Option<i64>,
     pub max_score: Option<i64>,
     pub accuracy: Option<f64>,
     pub lamp: Option<Lamp>,
@@ -205,6 +210,9 @@ pub struct Config {
     pub djmax_screenshots: PathBuf,
     pub djmax_capture: bool,
     pub rizu: PathBuf,
+    pub sdvx_path: PathBuf,
+    pub sdvx_exe: PathBuf,
+    pub sdvx_screenshots: PathBuf,
     #[serde(default)]
     pub history_table: String,
     #[serde(default)]
@@ -250,6 +258,9 @@ impl Default for Config {
             djmax_screenshots: screenshots,
             djmax_capture: true,
             rizu: r"D:\Games\soundsphere".into(),
+            sdvx_path: PathBuf::new(),
+            sdvx_exe: PathBuf::new(),
+            sdvx_screenshots: PathBuf::new(),
             history_table: String::new(),
             history_tables: Vec::new(),
             stats_game: StatsGame::default(),
@@ -446,6 +457,7 @@ mod tests {
             bmz_input: None,
             at: Some(at),
             score: Some(score),
+            exscore: None,
             max_score: Some(100),
             accuracy: None,
             lamp: Some(Lamp {
@@ -506,6 +518,7 @@ mod tests {
             bmz_input: None,
             at: Some(at),
             score: Some(score),
+            exscore: None,
             max_score: Some(100),
             accuracy: None,
             lamp: None,

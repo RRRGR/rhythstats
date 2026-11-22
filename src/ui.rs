@@ -5,7 +5,7 @@ use crate::{
         daily_updates, daily_updates_for_dates, japan_time, summarize, today, BmzInput, BmzRule,
         Chart, Config, DailyUpdate, Kind, Play, Source, StatsGame,
     },
-    startup,
+    sdvx_reports, startup,
     stats::{self, BmzFilter, Filter},
     worker::{self, Command, Data},
 };
@@ -37,6 +37,7 @@ enum Tab {
     Review,
     History,
     Stats,
+    Sdvx,
     Settings,
 }
 
@@ -46,6 +47,7 @@ impl Tab {
             Self::Review => "日次振り返り",
             Self::History => "プレー履歴",
             Self::Stats => "難易度別統計",
+            Self::Sdvx => "SDVX スコア",
             Self::Settings => "設定",
         }
     }
@@ -92,6 +94,7 @@ struct Dashboard {
     page: usize,
     level_page: usize,
     chart_page: usize,
+    sdvx_vf_only: bool,
     review_updates: bool,
     config: Config,
     saved: Config,
@@ -148,6 +151,7 @@ impl Dashboard {
             page: 0,
             level_page: 0,
             chart_page: 0,
+            sdvx_vf_only: false,
             review_updates: false,
             saved: config.clone(),
             config,
@@ -249,9 +253,15 @@ impl Dashboard {
                     .text_color(rgb(ACCENT))
                     .child("RhythStats"),
             );
-        for (index, tab) in [Tab::Review, Tab::History, Tab::Stats, Tab::Settings]
-            .into_iter()
-            .enumerate()
+        for (index, tab) in [
+            Tab::Review,
+            Tab::History,
+            Tab::Stats,
+            Tab::Sdvx,
+            Tab::Settings,
+        ]
+        .into_iter()
+        .enumerate()
         {
             side = side.child(
                 button("nav", index, self.t(tab.title()), tab == self.tab)
@@ -626,6 +636,91 @@ impl Dashboard {
         body
     }
 
+    fn sdvx_scores(&self, cx: &mut Context<Self>) -> Div {
+        let ranking = sdvx_reports::ranking(&self.data.plays);
+        let total = crate::sdvx_reports::total_vf(&ranking) as f64 / 1000.0;
+        let bests = if self.sdvx_vf_only {
+            ranking
+        } else {
+            sdvx_reports::bests(&self.data.plays)
+        };
+        let pages = bests.len().div_ceil(PAGE_SIZE).max(1);
+        let page = self.page.min(pages - 1);
+        let mut body = column()
+            .gap_3()
+            .child(
+                row()
+                    .gap_4()
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .child(format!("VOLFORCE {total:.3}")),
+                    )
+                    .child(
+                        button("sdvx-vf", 0, self.t("VOLFORCE 対象のみ"), self.sdvx_vf_only)
+                            .on_click(cx.listener(|state, _, _, cx| {
+                                state.sdvx_vf_only = !state.sdvx_vf_only;
+                                state.page = 0;
+                                cx.notify();
+                            })),
+                    )
+                    .child(button("sdvx-csv", 0, self.t("CSV を出力"), false).on_click(
+                        cx.listener(|state, _, window, cx| {
+                            let prompt = cx.prompt_for_paths(PathPromptOptions {
+                                files: false,
+                                directories: true,
+                                multiple: false,
+                                prompt: Some(state.t("フォルダーを選択").into()),
+                            });
+                            cx.spawn_in(window, async move |this, cx| {
+                                if let Ok(Ok(Some(paths))) = prompt.await {
+                                    if let Some(path) = paths.into_iter().next() {
+                                        let _ = this.update_in(cx, |state, _, cx| {
+                                            state.ui_error =
+                                                sdvx_reports::export(&path, &state.data.plays)
+                                                    .err()
+                                                    .map(|e| format!("CSV: {e:#}"));
+                                            cx.notify();
+                                        });
+                                    }
+                                }
+                            })
+                            .detach();
+                        }),
+                    )),
+            )
+            .child(muted(self.t("対象譜面の上位 50 件を合計します。")));
+        for best in bests.iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
+            body = body.child(
+                panel().p_3().child(
+                    row()
+                        .gap_3()
+                        .child(div().flex_1().child(format!(
+                            "{}  {}  {}",
+                            best.level.map_or_else(|| "—".into(), |v| v.to_string()),
+                            best.title,
+                            best.difficulty
+                        )))
+                        .child(muted(
+                            best.lamp
+                                .as_ref()
+                                .map_or("—", |lamp| lamp.name.as_str())
+                                .to_owned(),
+                        ))
+                        .child(muted(
+                            best.score.map_or_else(|| "—".into(), |v| v.to_string()),
+                        ))
+                        .child(muted(
+                            best.exscore
+                                .map_or_else(|| "EX —".into(), |v| format!("EX {v}")),
+                        ))
+                        .child(muted(best.grade))
+                        .child(muted(format!("VF {:.3}", best.vf as f64 / 1000.0))),
+                ),
+            );
+        }
+        body.child(pagination(page, pages, false, self.config.language, cx))
+    }
     fn export_review(&mut self, copy: bool, window: &Window, cx: &mut Context<Self>) {
         if self.image_busy {
             return;
@@ -1746,11 +1841,21 @@ impl Dashboard {
                                 .child(source.label()),
                         )
                         .child(
-                            button("path", index, self.t("フォルダーを選択"), false).on_click(
-                                cx.listener(move |state, _, window, cx| {
-                                    pick_path(field, state.config.language, window, cx)
+                            button(
+                                "path",
+                                index,
+                                self.t(if source == Source::Sdvx {
+                                    "ファイルを選択"
+                                } else {
+                                    "フォルダーを選択"
                                 }),
-                            ),
+                                false,
+                            )
+                            .on_click(cx.listener(
+                                move |state, _, window, cx| {
+                                    pick_path(field, state.config.language, window, cx)
+                                },
+                            )),
                         ),
                 )
                 .child(muted(path.display().to_string()));
@@ -1828,6 +1933,63 @@ impl Dashboard {
                     )
                     .child(muted(self.config.djmax_screenshots.display().to_string()));
             }
+            if source == Source::Sdvx {
+                item = item
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(
+                                button("sdvx-exe", 0, self.t("ゲームの実行ファイル"), false)
+                                    .on_click(cx.listener(|state, _, window, cx| {
+                                        pick_path(
+                                            PathField::SdvxExe,
+                                            state.config.language,
+                                            window,
+                                            cx,
+                                        )
+                                    })),
+                            )
+                            .child(muted(self.config.sdvx_exe.display().to_string())),
+                    )
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(
+                                button(
+                                    "sdvx-screenshots",
+                                    0,
+                                    self.t("スクリーンショットのフォルダー"),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |state, _, window, cx| {
+                                        pick_path(
+                                            PathField::SdvxScreenshots,
+                                            state.config.language,
+                                            window,
+                                            cx,
+                                        )
+                                    },
+                                )),
+                            )
+                            .child(muted(self.config.sdvx_screenshots.display().to_string())),
+                    )
+                    .child(muted(self.t("F6 でゲーム画面を保存します。")))
+                    .child(
+                        button(
+                            "sdvx-stream-settings",
+                            0,
+                            self.t("配信・スマホ表示の設定"),
+                            false,
+                        )
+                        .on_click(cx.listener(|state, _, _, cx| {
+                            if let Err(e) = crate::sdvx_stream::edit_settings() {
+                                state.ui_error = Some(format!("{e:#}"));
+                                cx.notify();
+                            }
+                        })),
+                    );
+            }
             if let Some(status) = self.data.status.get(&source) {
                 item = item.child(muted(active_language.format(
                     "取り込み済み  {plays} 件 / 譜面情報  {charts} 件",
@@ -1862,6 +2024,7 @@ impl Render for Dashboard {
             Tab::Review => "ゲームを閉じると、日本時間の当日分を更新します。",
             Tab::History => "保存されたプレー、自己ベスト、記録更新",
             Tab::Stats => "譜面ごとのベストスコア、最小ミス率、最高ランプを集計します。",
+            Tab::Sdvx => "SDVX のベストスコアと VOLFORCE",
             Tab::Settings => "言語、Windows 起動時の動作、ゲームの保存先",
         };
         let mut content = column().gap_5().w_full().max_w(px(1320.)).child(
@@ -1887,6 +2050,7 @@ impl Render for Dashboard {
             Tab::Review => self.review(cx),
             Tab::History => self.history(cx),
             Tab::Stats => self.statistics(cx),
+            Tab::Sdvx => self.sdvx_scores(cx),
             Tab::Settings => self.settings(cx),
         });
         div()
@@ -1985,6 +2149,7 @@ mod history_level_tests {
             bmz_input: None,
             at: None,
             score: None,
+            exscore: None,
             max_score: None,
             accuracy: None,
             lamp: None,
@@ -2026,6 +2191,8 @@ mod history_level_tests {
 enum PathField {
     Game(Source),
     Screenshots,
+    SdvxExe,
+    SdvxScreenshots,
 }
 
 impl PathField {
@@ -2037,7 +2204,10 @@ impl PathField {
             Self::Game(Source::Osu) => &config.osu,
             Self::Game(Source::Djmax) => &config.djmax,
             Self::Game(Source::Rizu) => &config.rizu,
+            Self::Game(Source::Sdvx) => &config.sdvx_path,
             Self::Screenshots => &config.djmax_screenshots,
+            Self::SdvxExe => &config.sdvx_exe,
+            Self::SdvxScreenshots => &config.sdvx_screenshots,
         }
     }
 
@@ -2049,17 +2219,29 @@ impl PathField {
             Self::Game(Source::Osu) => config.osu = path,
             Self::Game(Source::Djmax) => config.djmax = path,
             Self::Game(Source::Rizu) => config.rizu = path,
+            Self::Game(Source::Sdvx) => config.sdvx_path = path,
             Self::Screenshots => config.djmax_screenshots = path,
+            Self::SdvxExe => config.sdvx_exe = path,
+            Self::SdvxScreenshots => config.sdvx_screenshots = path,
         }
     }
 }
 
 fn pick_path(field: PathField, language: Language, window: &Window, cx: &mut Context<Dashboard>) {
+    let is_file = matches!(field, PathField::Game(Source::Sdvx) | PathField::SdvxExe);
     let result = cx.prompt_for_paths(PathPromptOptions {
-        files: false,
-        directories: true,
+        files: is_file,
+        directories: !is_file,
         multiple: false,
-        prompt: Some(language.text("フォルダーを選択").into()),
+        prompt: Some(
+            language
+                .text(if is_file {
+                    "ファイルを選択"
+                } else {
+                    "フォルダーを選択"
+                })
+                .into(),
+        ),
     });
     cx.spawn_in(window, async move |this, cx| {
         if let Ok(result) = result.await {
@@ -2074,7 +2256,11 @@ fn pick_path(field: PathField, language: Language, window: &Window, cx: &mut Con
                     Ok(None) => {}
                     Err(error) => {
                         state.ui_error = Some(state.config.language.format(
-                            "フォルダーを選択できませんでした。{error}",
+                            if is_file {
+                                "ファイルを選択できませんでした。{error}"
+                            } else {
+                                "フォルダーを選択できませんでした。{error}"
+                            },
                             &[("error", &format!("{error:#}"))],
                         ))
                     }
@@ -2172,7 +2358,7 @@ fn play_cells(
     lang: Language,
 ) -> [(String, Option<String>); 3] {
     let score = |value: f64| {
-        if matches!(play.source, Source::Ksm | Source::Osu) {
+        if matches!(play.source, Source::Ksm | Source::Osu | Source::Sdvx) {
             format!("{value:.0}")
         } else {
             format!("{value:.2}%")

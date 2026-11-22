@@ -3,6 +3,10 @@ pub mod djmax;
 pub mod ksm;
 pub mod osu;
 pub mod rizu;
+pub mod sdvx;
+pub mod sdvx_capture;
+pub mod sdvx_frame;
+pub mod sdvx_hotkey;
 
 use anyhow::Context;
 use rusqlite::{Connection, OpenFlags};

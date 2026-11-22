@@ -76,7 +76,7 @@ fn merge_records(
     };
     let mut write = tx.prepare_cached(
         "INSERT INTO records (scope, id, data) VALUES (?1, ?2, ?3)
-         ON CONFLICT(scope, id) DO UPDATE SET data = excluded.data WHERE data != excluded.data",
+         ON CONFLICT(scope, id) DO UPDATE SET data = excluded.data WHERE data != excluded.data AND records.id NOT GLOB 'select-best-*'",
     )?;
     let mut changed = false;
     for play in plays {
@@ -185,6 +185,7 @@ mod tests {
                 bmz_input: None,
                 at: None,
                 score: Some(100),
+                exscore: None,
                 max_score: None,
                 accuracy: None,
                 lamp: None,

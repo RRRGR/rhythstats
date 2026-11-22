@@ -343,6 +343,7 @@ fn parse(data: &Value) -> Option<Play> {
         variant,
         at: None,
         score,
+        exscore: None,
         max_score: Some(1_000_000),
         accuracy,
         lamp,

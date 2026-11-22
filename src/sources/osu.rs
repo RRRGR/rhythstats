@@ -229,6 +229,7 @@ fn scores(bytes: &[u8], maps: &HashMap<&str, Beatmap<'_>>, player: &str) -> Resu
                 },
                 at: seconds,
                 score: Some(i64::from(score)),
+                exscore: None,
                 max_score: None,
                 accuracy: (possible > 0.0).then_some(earned * 100.0 / possible),
                 lamp: None,

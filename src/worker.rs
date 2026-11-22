@@ -1,6 +1,6 @@
 use crate::{
     model::{Chart, Config, Import, Kind, Play, Source},
-    sources::{bms, djmax, ksm, osu, rizu},
+    sources::{bms, djmax, ksm, osu, rizu, sdvx, sdvx_capture},
     store::Store,
 };
 use anyhow::{Context, Result};
@@ -77,6 +77,7 @@ fn scope(config: &Config, source: Source) -> String {
         Source::Osu => (&config.osu, String::new()),
         Source::Djmax => (&config.djmax, String::new()),
         Source::Rizu => (&config.rizu, String::new()),
+        Source::Sdvx => (&config.sdvx_path, String::new()),
     };
     format!(
         "{source:?}:{}:{detail}",
@@ -103,6 +104,41 @@ fn read_source(
             running && config.djmax_capture,
         ),
         Source::Rizu => rizu::read(&config.rizu),
+        Source::Sdvx => sdvx::read(&config.sdvx_path),
+    }
+}
+
+// The helper and our capture can observe the same result a few seconds apart.
+// Match attempts one-to-one so repeated plays of one chart remain distinct.
+fn combine_sdvx(imported: &mut Vec<Play>, captured: Vec<Play>) {
+    let mut timestamps = BTreeMap::<_, BTreeSet<_>>::new();
+    for (i, play) in imported
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.kind == Kind::Attempt)
+    {
+        if let Some(at) = play.at {
+            timestamps
+                .entry((play.chart.clone(), play.score))
+                .or_default()
+                .insert((at, i));
+        }
+    }
+    for play in captured {
+        if let Some((at, choices)) = play
+            .at
+            .zip(timestamps.get_mut(&(play.chart.clone(), play.score)))
+        {
+            let nearest = choices
+                .range((at.saturating_sub(10), 0)..=(at.saturating_add(10), usize::MAX))
+                .min_by_key(|(t, _)| t.abs_diff(at))
+                .copied();
+            if let Some(entry) = nearest {
+                choices.remove(&entry);
+                continue;
+            }
+        }
+        imported.push(play);
     }
 }
 
@@ -119,6 +155,13 @@ fn process_sources(system: &mut System, config: &Config) -> BTreeSet<Source> {
         .values()
         .filter_map(|process| {
             let name = process.name().to_string_lossy().to_lowercase();
+            if !config.sdvx_exe.as_os_str().is_empty()
+                && process
+                    .exe()
+                    .is_some_and(|exe| sdvx_capture::same_executable(exe, &config.sdvx_exe))
+            {
+                return Some(Source::Sdvx);
+            }
             match name.as_str() {
                 "bmz-player.exe" => Some(Source::Bmz),
                 "beatoraja.exe" | "lr2oraja.exe" => Some(Source::Beatoraja),
@@ -167,7 +210,10 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
     fs::create_dir_all(&dir).with_context(|| format!("保存先: {}", dir.display()))?;
     let mut store = Store::open(&dir.join("records.sqlite3"))?;
     let mut system = System::new();
+    let mut hotkey = crate::sources::sdvx_hotkey::Hotkey::default();
+    let mut stream = crate::sdvx_stream::Stream::default();
     let mut tracker = djmax::Tracker::default();
+    let mut sdvx_tracker = sdvx_capture::Tracker::default();
     let mut status = BTreeMap::<Source, Status>::new();
     let mut previous = BTreeSet::new();
     let mut pending_review = BTreeMap::<Source, u8>::new();
@@ -178,6 +224,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
     let mut cached_plays = Arc::<[Play]>::default();
     let mut cached_charts = Arc::<[Chart]>::default();
     loop {
+        hotkey.configure(&config.sdvx_exe, &config.sdvx_screenshots);
         let running = process_sources(&mut system, &config);
         for source in previous.difference(&running) {
             pending_review.insert(*source, 3);
@@ -196,14 +243,16 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             if source != Source::Djmax
                 && !next_scan
                 && !pending_review.contains_key(&source)
-                && !(periodic && running.contains(&source))
+                && !(periodic
+                    && (running.contains(&source)
+                        || (source == Source::Sdvx && !config.sdvx_path.as_os_str().is_empty())))
             {
                 continue;
             }
             let source_scope = scope(&config, source);
             let result = read_source(&config, source, &mut tracker, running.contains(&source))
                 .and_then(|import| {
-                    if source == Source::Djmax
+                    if matches!(source, Source::Djmax | Source::Sdvx)
                         && import.plays.is_empty()
                         && import.charts.is_empty()
                     {
@@ -236,13 +285,56 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                 }
             }
         }
+        let capture_scope = format!(
+            "SdvxCapture:{}",
+            config.sdvx_screenshots.to_string_lossy().to_lowercase()
+        );
+        if !config.sdvx_screenshots.as_os_str().is_empty() {
+            let capture = sdvx_tracker.scan(
+                &config.sdvx_exe,
+                &config.sdvx_screenshots,
+                running.contains(&Source::Sdvx),
+            );
+            let result = capture.and_then(|import| {
+                if !import.plays.is_empty() {
+                    reload |= store.merge(&capture_scope, Source::Sdvx, &import, now, false)?;
+                }
+                Ok(import.notices)
+            });
+            let state = status.entry(Source::Sdvx).or_default();
+            match result {
+                Ok(notices) => {
+                    for notice in notices {
+                        if !state.notices.contains(&notice) {
+                            state.notices.push(notice);
+                            changed = true;
+                        }
+                    }
+                }
+                Err(e) => {
+                    state.error = Some(format!("{e:#}"));
+                    changed = true;
+                }
+            }
+        }
+        if let Some(error) = hotkey.error() {
+            status.entry(Source::Sdvx).or_default().error = Some(error);
+            changed = true;
+        }
         if reload {
             let mut all_plays = Vec::new();
             let mut all_charts = Vec::new();
             for source in Source::ALL {
                 let state = status.entry(source).or_default();
                 match store.load(&scope(&config, source)) {
-                    Ok((plays, charts)) => {
+                    Ok((mut plays, charts)) => {
+                        if source == Source::Sdvx && !config.sdvx_screenshots.as_os_str().is_empty()
+                        {
+                            match store.load(&capture_scope) {
+                                Ok((captured, _)) => combine_sdvx(&mut plays, captured),
+                                Err(e) => state.error = Some(format!("{e:#}")),
+                            }
+                        }
                         state.records = plays.len();
                         state.charts = charts.len();
                         all_plays.extend(plays);
@@ -255,6 +347,13 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             cached_plays = all_plays.into();
             cached_charts = all_charts.into();
         }
+        stream.update(
+            sdvx_tracker.stage.as_deref(),
+            sdvx_tracker.now_playing.as_deref(),
+            sdvx_tracker.last_result.take().as_ref(),
+            &cached_plays,
+            &config.sdvx_screenshots,
+        );
         if changed || reload || review {
             let data = Data {
                 plays: cached_plays.clone(),
@@ -280,6 +379,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                         saved_config = Some((*new_config).clone());
                         config = *new_config;
                         tracker = djmax::Tracker::default();
+                        sdvx_tracker = sdvx_capture::Tracker::default();
                         pending_review.clear();
                     }
                     Err(error) => {
