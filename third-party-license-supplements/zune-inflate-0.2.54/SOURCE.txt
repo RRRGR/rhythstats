@@ -1,0 +1,4 @@
+Repository: https://github.com/etemesi254/zune-image
+Revision: 69502ce83fdfecdd0beefd677e2abb3781b29d98
+Crate path: zune-inflate
+Files: LICENSE-ZLIB, LICENSE.md

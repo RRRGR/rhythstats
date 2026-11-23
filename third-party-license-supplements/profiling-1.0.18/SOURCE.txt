@@ -1,0 +1,4 @@
+Repository: https://github.com/aclysma/profiling
+Revision: 8271551172eb6fa4cba47369aedd93790c623df9
+Crate path: profiling
+Files: LICENSE-APACHE, LICENSE-MIT

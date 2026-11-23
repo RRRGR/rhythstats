@@ -1,0 +1,4 @@
+Repository: https://github.com/nical/lyon
+Revision: 56219c95c658d4f39de7b190d98e57d5773ba241
+Crate path: crates/path
+Files: LICENSE-APACHE, LICENSE-MIT

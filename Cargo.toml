@@ -2,6 +2,7 @@
 name = "rhythstats"
 version = "0.2.0"
 edition = "2021"
+license = "Apache-2.0"
 
 [dependencies]
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
