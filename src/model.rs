@@ -221,7 +221,8 @@ pub struct Config {
     pub sdvx_path: PathBuf,
     pub sdvx_exe: PathBuf,
     pub sdvx_screenshots: PathBuf,
-    pub generic_overlay: Option<Source>,
+    #[serde(default, deserialize_with = "deserialize_overlay_games")]
+    pub generic_overlay: BTreeSet<Source>,
     #[serde(default)]
     pub history_table: String,
     #[serde(default)]
@@ -237,6 +238,21 @@ pub struct Config {
     #[serde(default)]
     pub stats_bmz_input: Option<BmzInput>,
     pub review_include_first: bool,
+}
+
+fn deserialize_overlay_games<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeSet<Source>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Games {
+        Multiple(BTreeSet<Source>),
+        Legacy(Option<Source>),
+    }
+    Ok(match Games::deserialize(deserializer)? {
+        Games::Multiple(games) => games,
+        Games::Legacy(game) => game.into_iter().collect(),
+    })
 }
 
 impl Default for Config {
@@ -277,7 +293,7 @@ impl Default for Config {
             sdvx_path: if bundled { helper } else { PathBuf::new() },
             sdvx_exe: PathBuf::new(),
             sdvx_screenshots: PathBuf::new(),
-            generic_overlay: None,
+            generic_overlay: BTreeSet::new(),
             history_table: String::new(),
             history_tables: Vec::new(),
             stats_game: StatsGame::default(),

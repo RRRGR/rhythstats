@@ -398,11 +398,12 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
         }
         // OBS follows fixed filenames even when the selected game changes. Refresh
         // the daily page at midnight JST even if no new result has arrived.
-        let key = (config.generic_overlay, crate::model::today());
-        if overlay_key != Some(key) || (reload && config.generic_overlay.is_some()) {
-            let result = match config.generic_overlay {
-                Some(source) => crate::game_overlay::write_overlay(&dir, source, &cached_plays),
-                None => crate::game_overlay::clear_overlay(&dir),
+        let key = (config.generic_overlay.clone(), crate::model::today());
+        if overlay_key.as_ref() != Some(&key) || (reload && !config.generic_overlay.is_empty()) {
+            let result = if config.generic_overlay.is_empty() {
+                crate::game_overlay::clear_overlay(&dir)
+            } else {
+                crate::game_overlay::write_overlay(&dir, &config.generic_overlay, &cached_plays)
             };
             let error = result.err().map(|err| format!("OBS HTML: {err:#}"));
             changed |= error != overlay_error;
@@ -566,6 +567,28 @@ pub fn check_imports() -> Result<()> {
 #[cfg(test)]
 mod mode_tests {
     use super::*;
+
+    #[test]
+    fn overlay_config_accepts_legacy_and_multiple_games() {
+        for (json, games) in [
+            (r#"{}"#, vec![]),
+            (r#"{"generic_overlay":null}"#, vec![]),
+            (r#"{"generic_overlay":"Ksm"}"#, vec![Source::Ksm]),
+            (
+                r#"{"generic_overlay":["Ksm","Osu","Ksm"]}"#,
+                vec![Source::Ksm, Source::Osu],
+            ),
+        ] {
+            let config = parse_config(json.as_bytes()).unwrap();
+            assert_eq!(config.generic_overlay, games.into_iter().collect());
+            assert_eq!(
+                parse_config(&serde_json::to_vec(&config).unwrap())
+                    .unwrap()
+                    .generic_overlay,
+                config.generic_overlay
+            );
+        }
+    }
 
     #[test]
     fn migrates_legacy_modes_and_preserves_scope() {

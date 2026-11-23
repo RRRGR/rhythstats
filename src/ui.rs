@@ -1740,7 +1740,9 @@ impl Dashboard {
                 .child(
                     column()
                         .gap_2()
-                        .child(muted(self.t("OBS オーバーレイに表示するゲーム")))
+                        .child(muted(
+                            self.t("OBS オーバーレイに表示するゲーム（複数選択可）"),
+                        ))
                         .child(
                             row().flex_wrap().gap_2().children(
                                 std::iter::once(None)
@@ -1755,11 +1757,21 @@ impl Dashboard {
                                             "generic-overlay",
                                             index,
                                             label,
-                                            self.config.generic_overlay == source,
+                                            source.map_or(
+                                                self.config.generic_overlay.is_empty(),
+                                                |game| self.config.generic_overlay.contains(&game),
+                                            ),
                                         )
                                         .on_click(
                                             cx.listener(move |state, _, _, cx| {
-                                                state.config.generic_overlay = source;
+                                                let games = &mut state.config.generic_overlay;
+                                                if let Some(game) = source {
+                                                    if !games.remove(&game) {
+                                                        games.insert(game);
+                                                    }
+                                                } else {
+                                                    games.clear();
+                                                }
                                                 cx.notify();
                                             }),
                                         )

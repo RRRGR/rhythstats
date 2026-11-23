@@ -1,7 +1,7 @@
 use crate::model::{japan_time, today, Kind, Play, Source};
 use anyhow::Result;
 use chrono::NaiveDate;
-use std::{fmt::Write as _, fs, path::Path};
+use std::{collections::BTreeSet, fmt::Write as _, fs, path::Path};
 
 const NAMES: [&str; 4] = ["overlay", "nowplaying", "history", "today"];
 
@@ -37,15 +37,24 @@ fn row(play: &Play) -> String {
     format!("{} {}", escape(&play.title), details(play))
 }
 
-fn contents(source: Source, plays: &[Play], day: NaiveDate) -> [String; 4] {
+fn contents(sources: &BTreeSet<Source>, plays: &[Play], day: NaiveDate) -> [String; 4] {
     // Snapshots are best records, not evidence of a recent play or update.
     let mut records: Vec<_> = plays
         .iter()
         .filter(|p| {
-            p.source == source && p.kind != Kind::Snapshot && p.at.and_then(japan_time).is_some()
+            sources.contains(&p.source)
+                && p.kind != Kind::Snapshot
+                && p.at.and_then(japan_time).is_some()
         })
         .collect();
     records.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
+    let game_label = |p: &Play| {
+        if sources.len() > 1 {
+            format!("<small>{}</small> ", escape(p.source.label()))
+        } else {
+            String::new()
+        }
+    };
     let latest = records.first().copied();
     let nowplaying = latest.map_or_else(String::new, |p| {
         let artist = if p.artist.is_empty() {
@@ -53,13 +62,20 @@ fn contents(source: Source, plays: &[Play], day: NaiveDate) -> [String; 4] {
         } else {
             format!("<p>{}</p>", escape(&p.artist))
         };
-        format!("<h1>{}</h1>{artist}<p>{}</p>", escape(&p.title), details(p))
+        format!(
+            "{}<h1>{}</h1>{artist}<p>{}</p>",
+            game_label(p),
+            escape(&p.title),
+            details(p)
+        )
     });
     let mut history = String::from("<ul>");
     if let Some(latest) = latest {
         for p in records
             .iter()
-            .filter(|p| p.chart == latest.chart && p.variant == latest.variant)
+            .filter(|p| {
+                p.source == latest.source && p.chart == latest.chart && p.variant == latest.variant
+            })
             .take(8)
         {
             let at = p.at.and_then(japan_time).expect("records have valid dates");
@@ -81,7 +97,7 @@ fn contents(source: Source, plays: &[Play], day: NaiveDate) -> [String; 4] {
         .collect();
     let mut daily = format!("<p>{day} · {} 記録</p><ul>", recent.len());
     for p in recent.iter().take(10) {
-        let _ = write!(daily, "<li>{}</li>", row(p));
+        let _ = write!(daily, "<li>{}{}</li>", game_label(p), row(p));
     }
     daily.push_str("</ul>");
     let combined = format!("{nowplaying}<section><h2>履歴</h2>{history}</section><section><h2>今日</h2>{daily}</section>");
@@ -100,8 +116,8 @@ fn write_pages(dir: &Path, contents: [String; 4]) -> Result<()> {
 }
 
 /// Write the selected game's latest record, chart history, and today's records.
-pub fn write_overlay(dir: &Path, source: Source, plays: &[Play]) -> Result<()> {
-    write_pages(dir, contents(source, plays, today()))
+pub fn write_overlay(dir: &Path, sources: &BTreeSet<Source>, plays: &[Play]) -> Result<()> {
+    write_pages(dir, contents(sources, plays, today()))
 }
 
 /// Leave refreshable empty pages for existing browser sources when disabled.
@@ -143,7 +159,7 @@ mod tests {
             play(Source::Ksm, "same", 53999, Kind::Update, "old"),
             play(Source::Ksm, "other", 54001, Kind::Attempt, "other chart"),
         ];
-        let [combined, latest, history, daily] = contents(Source::Ksm, &records, day);
+        let [combined, latest, history, daily] = contents(&[Source::Ksm].into(), &records, day);
         assert!(
             latest.contains("&lt;new&gt;")
                 && latest.contains("&lt;mode&gt;")
@@ -151,6 +167,15 @@ mod tests {
         );
         assert!(!latest.contains("snapshot") && !latest.contains("other game"));
         assert!(history.contains("old") && !history.contains("other chart"));
+        let [_, mixed_latest, mixed_history, mixed_day] =
+            contents(&[Source::Bmz, Source::Ksm].into(), &records, day);
+        assert!(mixed_latest.contains("BMZ Player") && mixed_latest.contains("other game"));
+        assert!(!mixed_history.contains("&lt;new&gt;") && mixed_history.contains("other game"));
+        assert!(
+            mixed_day.contains("3 記録")
+                && mixed_day.contains("BMZ Player")
+                && mixed_day.contains("K-Shoot MANIA")
+        );
         assert!(history.contains("1970-01-02 00:00"));
         assert!(daily.contains("2 記録") && !daily.contains("old"));
         assert!(
@@ -169,7 +194,7 @@ mod tests {
             Kind::Attempt,
             "visible",
         )];
-        write_overlay(&dir, Source::Ksm, &records).unwrap();
+        write_overlay(&dir, &[Source::Ksm].into(), &records).unwrap();
         assert!(fs::read_to_string(dir.join("game-overlay.html"))
             .unwrap()
             .contains("visible"));
