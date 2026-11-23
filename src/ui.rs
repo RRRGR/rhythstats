@@ -1757,10 +1757,12 @@ impl Dashboard {
                                             label,
                                             self.config.generic_overlay == source,
                                         )
-                                        .on_click(cx.listener(move |state, _, _, cx| {
-                                            state.config.generic_overlay = source;
-                                            cx.notify();
-                                        }))
+                                        .on_click(
+                                            cx.listener(move |state, _, _, cx| {
+                                                state.config.generic_overlay = source;
+                                                cx.notify();
+                                            }),
+                                        )
                                     }),
                             ),
                         ),
