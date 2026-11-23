@@ -33,6 +33,19 @@ ZIP を書き込み可能なフォルダーに展開し、`rhythstats.exe` を�
 | コナステ版 SOUND VOLTEX | ゲーム画面・保存画像からの記録、sdvx_helper v2 の履歴、自己ベスト、VOLFORCE。 |
 | Rizu | `userdata\data.db` の保存済みプレーを振り返りと履歴に表示します。ゲームの normal score は百分率で表示します。 |
 
+### 配信オーバーレイ
+
+通常版と sdvx_helper 同梱版のどちらでも利用できます。「設定」→「OBS オーバーレイに表示するゲーム」で対象ゲームを選び、「設定を保存して再読み込み」を押します。初期設定は「無効」です。OBS のブラウザソースでローカルファイルを選び、データフォルダー内の次の HTML を指定します。既定の場所は `%LOCALAPPDATA%\RhythStats` です。OBS WebSocket の設定は必要ありません。
+
+| ファイル | 表示内容 |
+| --- | --- |
+| `game-overlay.html` | 曲名、その譜面の履歴、当日の履歴をまとめて表示 |
+| `game-nowplaying.html` | 直近に記録された曲名 |
+| `game-history.html` | 直近に記録された譜面の履歴 |
+| `game-today.html` | 日本時間の当日の履歴 |
+
+上記の共通オーバーレイは、表に記載した全ゲームに対応し、SOUND VOLTEX の sdvx_helper の記録も対象です。ゲームが記録を書き出し、RhythStats が自動取り込みまたは再読み込みした後に表示が更新されます。曲名は選曲画面をリアルタイムに表示するものではなく、直近に取り込まれた記録に基づきます。各ゲームの記録の取得範囲は上の表に従います。ファイルは選択中のゲームで共通です。VOLFORCE 対象譜面を表示する場合は、下記の「画面認識」用 `sdvx-volforce.html` を使ってください。
+
 ミス率は `ミス数 ÷ 総ノーツ数 × 100` です。譜面ごとに確認できる最小の割合を取り、対象譜面の割合を同じ重みで平均します。ミス数には BMS の BP と DJMAX の結果画面の BREAK を使います。DJMAX でミスがある記録は、総ノーツ数を判定内訳から確認できた場合に集計します。KSM は、ミスゼロを確認できるフルコンボとパーフェクトの記録を対象にします。
 
 BMS は通常難易度表、発狂BMS、Satellite、Stella、第三期Overjoy、NEW GENERATION、第2通常・第2発狂、Solar、Supernova などの登録済みの表に対応しています。プレイヤー側で新しい表を取得した場合は「再読み込み」で反映できます。 [Satellite](https://stellabms.xyz/sl/table.html) · [Stella](https://stellabms.xyz/st/table.html) · [NEW GENERATION](https://rattoto10.jounin.jp/)
@@ -104,4 +117,4 @@ cargo run --locked -- --check-imports
 1. `Cargo.toml` のバージョンと `Cargo.lock` を揃え、Windows で `cargo test --locked` と `cargo build --locked --release` を実行します。
 2. ローカルで配布用 ZIP を確認するには、PowerShell 7 でリポジトリ直下から `.\scripts\package-release.ps1 -Binary .\target\release\rhythstats.exe` を実行します。検証済みの公式 ZIP を手元から使う場合は `-HelperZip <ZIPのパス>` を追加します。出力先は `dist` です。
 3. 両方の ZIP を別々のフォルダーへ展開します。各方式で 1 曲プレーし、日次のプレー回数が 1 増え、履歴と難易度別統計に反映されることを確認します。再起動後も回数が同じことと、既存の設定・履歴を持つ環境でもアップデートできることを確認します。
-4. 公開したいコミットに Cargo のバージョンと一致するタグ（例 `v0.2.0`）を付け、`git push origin v0.2.0` のようにそのタグを送ります。GitHub Actions が Windows 用本体をビルドし、2 つの ZIP を添付したドラフトリリースを作ります。リリース説明に helper のバージョン、主な変更、更新時の注意点を記載してから公開します。
+4. 公開したいコミットに Cargo のバージョンと一致するタグ（例 `v0.2.1`）を付け、`git push origin v0.2.1` のようにそのタグを送ります。GitHub Actions が Windows 用本体をビルドし、2 つの ZIP を添付したドラフトリリースを作ります。リリース説明に helper のバージョン、主な変更、更新時の注意点を記載してから公開します。

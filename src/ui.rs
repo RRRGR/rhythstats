@@ -1740,6 +1740,34 @@ impl Dashboard {
                 .child(
                     column()
                         .gap_2()
+                        .child(muted(self.t("OBS オーバーレイに表示するゲーム")))
+                        .child(
+                            row().flex_wrap().gap_2().children(
+                                std::iter::once(None)
+                                    .chain(Source::ALL.into_iter().map(Some))
+                                    .enumerate()
+                                    .map(|(index, source)| {
+                                        let label = source.map_or_else(
+                                            || self.t("無効"),
+                                            |source| source.label(),
+                                        );
+                                        button(
+                                            "generic-overlay",
+                                            index,
+                                            label,
+                                            self.config.generic_overlay == source,
+                                        )
+                                        .on_click(cx.listener(move |state, _, _, cx| {
+                                            state.config.generic_overlay = source;
+                                            cx.notify();
+                                        }))
+                                    }),
+                            ),
+                        ),
+                )
+                .child(
+                    column()
+                        .gap_2()
                         .child(muted(self.t("履歴に表示する難易度表")))
                         .child(
                             row().flex_wrap().gap_2().children(

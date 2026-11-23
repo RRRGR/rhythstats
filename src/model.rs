@@ -221,6 +221,7 @@ pub struct Config {
     pub sdvx_path: PathBuf,
     pub sdvx_exe: PathBuf,
     pub sdvx_screenshots: PathBuf,
+    pub generic_overlay: Option<Source>,
     #[serde(default)]
     pub history_table: String,
     #[serde(default)]
@@ -276,6 +277,7 @@ impl Default for Config {
             sdvx_path: if bundled { helper } else { PathBuf::new() },
             sdvx_exe: PathBuf::new(),
             sdvx_screenshots: PathBuf::new(),
+            generic_overlay: None,
             history_table: String::new(),
             history_tables: Vec::new(),
             stats_game: StatsGame::default(),

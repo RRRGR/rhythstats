@@ -252,6 +252,8 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
     let mut last_full_scan = None::<Instant>;
     let mut next_scan = true;
     let mut config_error = None;
+    let mut overlay_key = None;
+    let mut overlay_error = None;
     let mut saved_config = None;
     let mut cached_plays = Arc::<[Play]>::default();
     let mut cached_charts = Arc::<[Chart]>::default();
@@ -394,6 +396,19 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                 &config.sdvx_screenshots,
             );
         }
+        // OBS follows fixed filenames even when the selected game changes. Refresh
+        // the daily page at midnight JST even if no new result has arrived.
+        let key = (config.generic_overlay, crate::model::today());
+        if overlay_key != Some(key) || (reload && config.generic_overlay.is_some()) {
+            let result = match config.generic_overlay {
+                Some(source) => crate::game_overlay::write_overlay(&dir, source, &cached_plays),
+                None => crate::game_overlay::clear_overlay(&dir),
+            };
+            let error = result.err().map(|err| format!("OBS HTML: {err:#}"));
+            changed |= error != overlay_error;
+            overlay_error = error;
+            overlay_key = overlay_error.is_none().then_some(key);
+        }
         if changed || reload || review {
             let data = Data {
                 plays: cached_plays.clone(),
@@ -401,7 +416,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                 status: status.clone(),
                 running: running.clone(),
                 review,
-                error: config_error.clone(),
+                error: config_error.clone().or_else(|| overlay_error.clone()),
                 saved_config: saved_config.take(),
             };
             if output.send(data).is_err() {

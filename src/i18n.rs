@@ -195,6 +195,8 @@ const CATALOG: &[(&str, [&str; 5])] = &[
     ("次のページ", ["Next page", "다음 페이지", "下一页", "下一頁", "Nästa sida"]),
     ("{page} / {pages} ページ", ["Page {page} / {pages}", "{page} / {pages} 페이지", "第 {page} / {pages} 页", "第 {page} / {pages} 頁", "Sida {page} / {pages}"]),
     ("配信・スマホ表示の設定", ["Stream and mobile settings", "방송 및 모바일 설정", "直播和手机显示设置", "直播及手機顯示設定", "Inställningar för sändning och mobil"]),
+    ("OBS オーバーレイに表示するゲーム", ["Game shown in OBS overlay", "OBS 오버레이에 표시할 게임", "OBS 叠加层显示的游戏", "OBS 疊加層顯示的遊戲", "Spel som visas i OBS-överlägget"]),
+    ("無効", ["Disabled", "사용 안 함", "禁用", "停用", "Inaktiverad"]),
     ("画面認識", ["Screen capture", "화면 인식", "画面识别", "畫面辨識", "Skärmigenkänning"]),
     ("sdvx_helper を起動", ["Launch sdvx_helper", "sdvx_helper 실행", "启动 sdvx_helper", "啟動 sdvx_helper", "Starta sdvx_helper"]),
     ("履歴 DB を選択", ["Choose history database", "기록 DB 선택", "选择历史数据库", "選擇歷史資料庫", "Välj historikdatabas"]),
