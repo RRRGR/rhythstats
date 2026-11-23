@@ -1,7 +1,32 @@
 use super::open_sqlite;
 use crate::model::{Import, Kind, Lamp, Play, Source};
 use anyhow::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub fn bundled_dir() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_owned))
+        .unwrap_or_default()
+        .join("sdvx_helper")
+}
+
+pub fn launch(path: &Path) -> Result<()> {
+    let selected = if path.is_dir() {
+        path
+    } else {
+        path.parent().unwrap_or(Path::new(""))
+    };
+    let dir = if selected.join("sdvx_helper.exe").is_file() {
+        selected.to_owned()
+    } else {
+        bundled_dir()
+    };
+    let exe = dir.join("sdvx_helper.exe");
+    anyhow::ensure!(exe.is_file(), "sdvx_helper.exe: {}", exe.display());
+    std::process::Command::new(exe).current_dir(dir).spawn()?;
+    Ok(())
+}
 
 // Values follow sdvx_helper's src/classes.py. Its fourth difficulty slot
 // combines MXM and the various APPEND difficulties.
@@ -41,6 +66,9 @@ pub fn read(root: &Path) -> Result<Import> {
     } else {
         root.to_path_buf()
     };
+    if !path.exists() && root.join("sdvx_helper.exe").is_file() {
+        return Ok(Import::default());
+    }
     let db = open_sqlite(&path)?;
     let mut query = db.prepare(
         "SELECT id, title, difficulty, lamp, score, level, timestamp, detect_mode, exscore

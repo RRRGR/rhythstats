@@ -1,5 +1,5 @@
 use crate::{
-    model::{Chart, Config, Import, Kind, Play, Source},
+    model::{Chart, Config, Import, Kind, Play, SdvxMode, Source},
     sources::{bms, djmax, ksm, osu, rizu, sdvx, sdvx_capture},
     store::Store,
 };
@@ -21,6 +21,7 @@ pub enum Command {
     Refresh,
     Configure(Box<Config>),
     SavePreferences(Box<Config>),
+    ImportSdvx(PathBuf),
 }
 
 #[derive(Default)]
@@ -55,8 +56,38 @@ pub fn data_dir() -> PathBuf {
 pub fn load_config() -> Config {
     fs::read(data_dir().join("config.json"))
         .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .and_then(|bytes| parse_config(&bytes))
         .unwrap_or_default()
+}
+
+fn parse_config(bytes: &[u8]) -> Option<Config> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let mut config: Config = serde_json::from_value(value.clone()).ok()?;
+    if value.get("sdvx_mode").is_none() {
+        if let Some(dir) = value.get("sdvx_helper_dir").and_then(|v| v.as_str()) {
+            config.sdvx_mode = SdvxMode::Helper;
+            if value.get("sdvx_path").is_none() {
+                config.sdvx_path = dir.into();
+            }
+        } else {
+            config.sdvx_mode = SdvxMode::Capture;
+        }
+    }
+    Some(config)
+}
+
+fn with_preferences(mut config: Config, preferences: &Config) -> Config {
+    config.stats_game = preferences.stats_game;
+    config.stats_table.clone_from(&preferences.stats_table);
+    config.stats_mode.clone_from(&preferences.stats_mode);
+    config.stats_bmz_rule = preferences.stats_bmz_rule;
+    config.stats_bmz_input = preferences.stats_bmz_input;
+    config.review_include_first = preferences.review_include_first;
+    config.history_table.clone_from(&preferences.history_table);
+    config
+        .history_tables
+        .clone_from(&preferences.history_tables);
+    config
 }
 
 fn save_config(config: &Config) -> Result<()> {
@@ -104,7 +135,8 @@ fn read_source(
             running && config.djmax_capture,
         ),
         Source::Rizu => rizu::read(&config.rizu),
-        Source::Sdvx => sdvx::read(&config.sdvx_path),
+        Source::Sdvx if config.sdvx_mode == SdvxMode::Helper => sdvx::read(&config.sdvx_path),
+        Source::Sdvx => Ok(Import::default()),
     }
 }
 
@@ -211,7 +243,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
     let mut store = Store::open(&dir.join("records.sqlite3"))?;
     let mut system = System::new();
     let mut hotkey = crate::sources::sdvx_hotkey::Hotkey::default();
-    let mut stream = crate::sdvx_stream::Stream::default();
+    let mut stream = None::<crate::sdvx_stream::Stream>;
     let mut tracker = djmax::Tracker::default();
     let mut sdvx_tracker = sdvx_capture::Tracker::default();
     let mut status = BTreeMap::<Source, Status>::new();
@@ -224,7 +256,12 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
     let mut cached_plays = Arc::<[Play]>::default();
     let mut cached_charts = Arc::<[Chart]>::default();
     loop {
-        hotkey.configure(&config.sdvx_exe, &config.sdvx_screenshots);
+        if config.sdvx_mode == SdvxMode::Capture {
+            hotkey.configure(&config.sdvx_exe, &config.sdvx_screenshots);
+        } else {
+            hotkey.configure(std::path::Path::new(""), std::path::Path::new(""));
+            stream = None;
+        }
         let running = process_sources(&mut system, &config);
         for source in previous.difference(&running) {
             pending_review.insert(*source, 3);
@@ -289,7 +326,8 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             "SdvxCapture:{}",
             config.sdvx_screenshots.to_string_lossy().to_lowercase()
         );
-        if !config.sdvx_screenshots.as_os_str().is_empty() {
+        if config.sdvx_mode == SdvxMode::Capture && !config.sdvx_screenshots.as_os_str().is_empty()
+        {
             let capture = sdvx_tracker.scan(
                 &config.sdvx_exe,
                 &config.sdvx_screenshots,
@@ -347,13 +385,15 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             cached_plays = all_plays.into();
             cached_charts = all_charts.into();
         }
-        stream.update(
-            sdvx_tracker.stage.as_deref(),
-            sdvx_tracker.now_playing.as_deref(),
-            sdvx_tracker.last_result.take().as_ref(),
-            &cached_plays,
-            &config.sdvx_screenshots,
-        );
+        if config.sdvx_mode == SdvxMode::Capture {
+            stream.get_or_insert_with(Default::default).update(
+                sdvx_tracker.stage.as_deref(),
+                sdvx_tracker.now_playing.as_deref(),
+                sdvx_tracker.last_result.take().as_ref(),
+                &cached_plays,
+                &config.sdvx_screenshots,
+            );
+        }
         if changed || reload || review {
             let data = Data {
                 plays: cached_plays.clone(),
@@ -372,6 +412,34 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
         next_scan = false;
         match commands.recv_timeout(Duration::from_secs(2)) {
             Ok(Command::Refresh) => next_scan = true,
+            Ok(Command::ImportSdvx(path)) => {
+                let mut updated = config.clone();
+                updated.sdvx_path = path;
+                let result = (|| {
+                    anyhow::ensure!(
+                        !updated.sdvx_path.as_os_str().is_empty(),
+                        "Select an SDVX history database"
+                    );
+                    let import = sdvx::read(&updated.sdvx_path)?;
+                    store.merge(
+                        &scope(&updated, Source::Sdvx),
+                        Source::Sdvx,
+                        &import,
+                        Utc::now().timestamp(),
+                        false,
+                    )?;
+                    save_config(&updated)
+                })();
+                match result {
+                    Ok(()) => {
+                        config = updated.clone();
+                        saved_config = Some(updated);
+                        config_error = None;
+                    }
+                    Err(error) => config_error = Some(format!("sdvx_helper: {error:#}")),
+                }
+                next_scan = true;
+            }
             Ok(Command::Configure(new_config)) => {
                 match save_config(&new_config) {
                     Ok(()) => {
@@ -391,18 +459,22 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                 }
                 next_scan = true;
             }
-            Ok(Command::SavePreferences(new_config)) => match save_config(&new_config) {
-                Ok(()) => {
-                    config_error = None;
-                    saved_config = Some(*new_config);
+            Ok(Command::SavePreferences(new_config)) => {
+                let updated = with_preferences(config.clone(), &new_config);
+                match save_config(&updated) {
+                    Ok(()) => {
+                        config_error = None;
+                        config = updated.clone();
+                        saved_config = Some(updated);
+                    }
+                    Err(error) => {
+                        config_error = Some(new_config.language.format(
+                            "設定を保存できません: {error}",
+                            &[("error", &format!("{error:#}"))],
+                        ));
+                    }
                 }
-                Err(error) => {
-                    config_error = Some(new_config.language.format(
-                        "設定を保存できません: {error}",
-                        &[("error", &format!("{error:#}"))],
-                    ));
-                }
-            },
+            }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
@@ -474,4 +546,35 @@ pub fn check_imports() -> Result<()> {
     }
     anyhow::ensure!(failures == 0, "{failures} import errors");
     Ok(())
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+
+    #[test]
+    fn migrates_legacy_modes_and_preserves_scope() {
+        let helper = parse_config(br#"{"sdvx_helper_dir":"C:\\helper"}"#).unwrap();
+        assert_eq!(helper.sdvx_mode, SdvxMode::Helper);
+        assert_eq!(scope(&helper, Source::Sdvx), r"Sdvx:c:\helper:");
+        let capture = parse_config(br#"{"sdvx_path":"C:\\history.db"}"#).unwrap();
+        assert_eq!(capture.sdvx_mode, SdvxMode::Capture);
+        let explicit =
+            parse_config(br#"{"sdvx_mode":"Capture","sdvx_path":"C:\\history.db"}"#).unwrap();
+        assert_eq!(explicit.sdvx_mode, SdvxMode::Capture);
+    }
+
+    #[test]
+    fn stale_preferences_do_not_change_mode_or_paths() {
+        let mut current = Config::default();
+        current.sdvx_mode = SdvxMode::Helper;
+        current.sdvx_path = "helper.db".into();
+        let mut old = current.clone();
+        old.sdvx_mode = SdvxMode::Capture;
+        old.history_table = "table".into();
+        let merged = with_preferences(current, &old);
+        assert_eq!(merged.sdvx_mode, SdvxMode::Helper);
+        assert_eq!(merged.sdvx_path, PathBuf::from("helper.db"));
+        assert_eq!(merged.history_table, "table");
+    }
 }

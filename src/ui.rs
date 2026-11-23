@@ -3,7 +3,7 @@ use crate::{
     image_export::{self, ImageData, ImageRow, StatsImageRow},
     model::{
         daily_updates, daily_updates_for_dates, japan_time, summarize, today, BmzInput, BmzRule,
-        Chart, Config, DailyUpdate, Kind, Play, Source, StatsGame,
+        Chart, Config, DailyUpdate, Kind, Play, SdvxMode, Source, StatsGame,
     },
     sdvx_reports, startup,
     stats::{self, BmzFilter, Filter},
@@ -1828,37 +1828,92 @@ impl Dashboard {
         for (index, source) in Source::ALL.into_iter().enumerate() {
             let field = PathField::Game(source);
             let path = field.path(&self.config);
-            let mut item = panel()
-                .p_4()
-                .gap_2()
-                .child(
+            let mut item = panel().p_4().gap_2().child(
+                row()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(source.label()),
+                    )
+                    .when(
+                        source != Source::Sdvx || self.config.sdvx_mode == SdvxMode::Helper,
+                        |row| {
+                            row.child(
+                                button(
+                                    "path",
+                                    index,
+                                    self.t(if source == Source::Sdvx {
+                                        "ファイルを選択"
+                                    } else {
+                                        "フォルダーを選択"
+                                    }),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    move |state, _, window, cx| {
+                                        pick_path(field, state.config.language, window, cx)
+                                    },
+                                )),
+                            )
+                        },
+                    ),
+            );
+            if source != Source::Sdvx || self.config.sdvx_mode == SdvxMode::Helper {
+                item = item.child(muted(path.display().to_string()));
+            }
+            if source == Source::Sdvx {
+                item = item.child(
                     row()
-                        .justify_between()
-                        .gap_3()
+                        .gap_2()
                         .child(
-                            div()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .child(source.label()),
+                            button(
+                                "sdvx-mode-capture",
+                                0,
+                                self.t("画面認識"),
+                                self.config.sdvx_mode == SdvxMode::Capture,
+                            )
+                            .on_click(cx.listener(
+                                |state, _, _, cx| {
+                                    state.config.sdvx_mode = SdvxMode::Capture;
+                                    cx.notify();
+                                },
+                            )),
                         )
                         .child(
                             button(
-                                "path",
-                                index,
-                                self.t(if source == Source::Sdvx {
-                                    "ファイルを選択"
-                                } else {
-                                    "フォルダーを選択"
-                                }),
-                                false,
+                                "sdvx-mode-helper",
+                                0,
+                                self.t("sdvx_helper"),
+                                self.config.sdvx_mode == SdvxMode::Helper,
                             )
                             .on_click(cx.listener(
-                                move |state, _, window, cx| {
-                                    pick_path(field, state.config.language, window, cx)
+                                |state, _, _, cx| {
+                                    state.config.sdvx_mode = SdvxMode::Helper;
+                                    if state.config.sdvx_path.as_os_str().is_empty() {
+                                        state.config.sdvx_path =
+                                            crate::sources::sdvx::bundled_dir();
+                                    }
+                                    cx.notify();
                                 },
                             )),
                         ),
-                )
-                .child(muted(path.display().to_string()));
+                );
+                if self.config.sdvx_mode == SdvxMode::Helper {
+                    item = item.child(
+                        button("sdvx-launch", 0, self.t("sdvx_helper を起動"), false).on_click(
+                            cx.listener(|state, _, _, cx| {
+                                state.ui_error =
+                                    crate::sources::sdvx::launch(&state.config.sdvx_path)
+                                        .err()
+                                        .map(|e| format!("sdvx_helper: {e:#}"));
+                                cx.notify();
+                            }),
+                        ),
+                    );
+                }
+            }
             if let Some(profile) = profiles(&self.config, source) {
                 let selected = match source {
                     Source::Bmz => &self.config.bmz_profile,
@@ -1933,8 +1988,39 @@ impl Dashboard {
                     )
                     .child(muted(self.config.djmax_screenshots.display().to_string()));
             }
-            if source == Source::Sdvx {
+            if source == Source::Sdvx && self.config.sdvx_mode == SdvxMode::Capture {
                 item = item
+                    .child(
+                        row()
+                            .gap_2()
+                            .child(
+                                button("sdvx-history-db", 0, self.t("履歴 DB を選択"), false)
+                                    .on_click(cx.listener(|state, _, window, cx| {
+                                        pick_path(
+                                            PathField::Game(Source::Sdvx),
+                                            state.config.language,
+                                            window,
+                                            cx,
+                                        )
+                                    })),
+                            )
+                            .child(
+                                button(
+                                    "sdvx-history-import",
+                                    0,
+                                    self.t("過去の履歴を取り込む"),
+                                    false,
+                                )
+                                .on_click(cx.listener(
+                                    |state, _, _, _| {
+                                        let _ = state.commands.send(Command::ImportSdvx(
+                                            state.config.sdvx_path.clone(),
+                                        ));
+                                    },
+                                )),
+                            ),
+                    )
+                    .child(muted(self.config.sdvx_path.display().to_string()))
                     .child(
                         row()
                             .gap_2()
@@ -2219,7 +2305,17 @@ impl PathField {
             Self::Game(Source::Osu) => config.osu = path,
             Self::Game(Source::Djmax) => config.djmax = path,
             Self::Game(Source::Rizu) => config.rizu = path,
-            Self::Game(Source::Sdvx) => config.sdvx_path = path,
+            Self::Game(Source::Sdvx) => {
+                // Keep the existing directory scope when selecting its standard database.
+                if !(config.sdvx_path.is_dir()
+                    && path.parent() == Some(config.sdvx_path.as_path())
+                    && path
+                        .file_name()
+                        .is_some_and(|name| name == "sdvx_helper.db"))
+                {
+                    config.sdvx_path = path;
+                }
+            }
             Self::Screenshots => config.djmax_screenshots = path,
             Self::SdvxExe => config.sdvx_exe = path,
             Self::SdvxScreenshots => config.sdvx_screenshots = path,

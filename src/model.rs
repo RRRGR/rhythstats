@@ -195,6 +195,13 @@ pub struct Import {
     pub notices: Vec<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SdvxMode {
+    #[default]
+    Capture,
+    Helper,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -210,6 +217,7 @@ pub struct Config {
     pub djmax_screenshots: PathBuf,
     pub djmax_capture: bool,
     pub rizu: PathBuf,
+    pub sdvx_mode: SdvxMode,
     pub sdvx_path: PathBuf,
     pub sdvx_exe: PathBuf,
     pub sdvx_screenshots: PathBuf,
@@ -245,6 +253,8 @@ impl Default for Config {
             .filter(|path| path.is_dir())
             .max_by_key(|path| path.metadata().and_then(|m| m.modified()).ok())
             .unwrap_or_default();
+        let helper = crate::sources::sdvx::bundled_dir();
+        let bundled = helper.join("sdvx_helper.exe").is_file();
         Self {
             language: Language::default(),
             bmz: r"D:\Games\bms\BMZ Player".into(),
@@ -258,7 +268,12 @@ impl Default for Config {
             djmax_screenshots: screenshots,
             djmax_capture: true,
             rizu: r"D:\Games\soundsphere".into(),
-            sdvx_path: PathBuf::new(),
+            sdvx_mode: if bundled {
+                SdvxMode::Helper
+            } else {
+                SdvxMode::Capture
+            },
+            sdvx_path: if bundled { helper } else { PathBuf::new() },
             sdvx_exe: PathBuf::new(),
             sdvx_screenshots: PathBuf::new(),
             history_table: String::new(),
