@@ -206,6 +206,7 @@ pub enum SdvxMode {
 #[serde(default)]
 pub struct Config {
     pub language: Language,
+    pub light_theme: bool,
     pub bmz: PathBuf,
     pub bmz_profile: String,
     pub beatoraja: PathBuf,
@@ -274,6 +275,7 @@ impl Default for Config {
         let bundled = helper.join("sdvx_helper.exe").is_file();
         Self {
             language: Language::default(),
+            light_theme: false,
             bmz: r"D:\Games\bms\BMZ Player".into(),
             bmz_profile: "default".into(),
             beatoraja: r"D:\Games\bms\beatoraja0.8.8-jre-win64 - コピー".into(),

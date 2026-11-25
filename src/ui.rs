@@ -21,13 +21,29 @@ use std::{
     time::Duration,
 };
 
-const BG: u32 = 0x10141e;
-const SIDEBAR: u32 = 0x151b28;
-const PANEL: u32 = 0x1a2232;
-const LINE: u32 = 0x303b50;
-const TEXT: u32 = 0xeaf0fa;
-const MUTED: u32 = 0xa7b4ca;
-const ACCENT: u32 = 0xa8eac9;
+// GPUI constructs and paints dashboard elements on its UI thread.
+thread_local! {
+    static LIGHT_THEME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[derive(Clone, Copy)]
+struct ThemeColor(u32, u32);
+
+impl ThemeColor {
+    fn color(self) -> gpui::Rgba {
+        rgb(if LIGHT_THEME.get() { self.1 } else { self.0 })
+    }
+}
+
+const BG: ThemeColor = ThemeColor(0x10141e, 0xf5f7fa);
+const SIDEBAR: ThemeColor = ThemeColor(0x151b28, 0xeaf0f5);
+const PANEL: ThemeColor = ThemeColor(0x1a2232, 0xffffff);
+const LINE: ThemeColor = ThemeColor(0x303b50, 0xd1dae3);
+const TEXT: ThemeColor = ThemeColor(0xeaf0fa, 0x192638);
+const MUTED: ThemeColor = ThemeColor(0xa7b4ca, 0x4c5e70);
+const ACCENT: ThemeColor = ThemeColor(0xa8eac9, 0x11603f);
+const ACTIVE: ThemeColor = ThemeColor(0x243b38, 0xdaf1e4);
+const ERROR: ThemeColor = ThemeColor(0xffa99e, 0xa02d24);
 const PAGE_SIZE: usize = 40;
 const HISTORY_DATE_WIDTH: f32 = 125.;
 const HISTORY_LEVEL_WIDTH: f32 = 128.;
@@ -238,9 +254,9 @@ impl Dashboard {
             .w(px(184.))
             .flex_shrink_0()
             .h_full()
-            .bg(rgb(SIDEBAR))
+            .bg(SIDEBAR.color())
             .border_r_1()
-            .border_color(rgb(LINE))
+            .border_color(LINE.color())
             .px_4()
             .py_6()
             .gap_3()
@@ -250,7 +266,7 @@ impl Dashboard {
                     .mb_4()
                     .text_size(px(24.))
                     .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(rgb(ACCENT))
+                    .text_color(ACCENT.color())
                     .child("RhythStats"),
             );
         for (index, tab) in [
@@ -1037,7 +1053,7 @@ impl Dashboard {
                                     .py_2()
                                     .gap_3()
                                     .border_b_1()
-                                    .border_color(rgb(LINE))
+                                    .border_color(LINE.color())
                                     .child(
                                         div()
                                             .w(px(if dates { HISTORY_DATE_WIDTH } else { 47. }))
@@ -1122,7 +1138,7 @@ impl Dashboard {
                                     .py_3()
                                     .gap_3()
                                     .border_b_1()
-                                    .border_color(rgb(LINE))
+                                    .border_color(LINE.color())
                                     .child(
                                         muted(at)
                                             .w(px(if dates { HISTORY_DATE_WIDTH } else { 47. }))
@@ -1389,12 +1405,12 @@ impl Dashboard {
                 row()
                     .id(("level", index))
                     .cursor_pointer()
-                    .hover(|item| item.bg(rgb(LINE)))
+                    .hover(|item| item.bg(LINE.color()))
                     .px_4()
                     .py_3()
                     .gap_4()
                     .border_t_1()
-                    .border_color(rgb(LINE))
+                    .border_color(LINE.color())
                     .child(div().w(px(120.)).flex_shrink_0().child(format!(
                         "{}  {}",
                         if selected { "−" } else { "+" },
@@ -1404,7 +1420,7 @@ impl Dashboard {
                         div()
                             .w(px(105.))
                             .flex_shrink_0()
-                            .text_color(rgb(ACCENT))
+                            .text_color(ACCENT.color())
                             .child(level.average.map_or_else(
                                 || "—".into(),
                                 |score| self.stats_filter.metric(score),
@@ -1414,7 +1430,7 @@ impl Dashboard {
                         column()
                             .w(px(113.))
                             .flex_shrink_0()
-                            .child(div().text_color(rgb(ACCENT)).child(
+                            .child(div().text_color(ACCENT.color()).child(
                                 level.average_min_miss_percentage.map_or_else(
                                     || "—".into(),
                                     |percentage| format!("{percentage:.2}%"),
@@ -1439,7 +1455,7 @@ impl Dashboard {
                 let page = self.chart_page.min(pages - 1);
                 list = list.child(
                     column()
-                        .bg(rgb(BG))
+                        .bg(BG.color())
                         .px_5()
                         .py_3()
                         .gap_2()
@@ -1719,6 +1735,26 @@ impl Dashboard {
                                 ))
                             },
                         )),
+                )
+                .child(
+                    row().gap_2().child(muted(self.t("テーマ"))).children(
+                        [(false, "ダーク"), (true, "ライト")]
+                            .into_iter()
+                            .map(|(light, label)| {
+                                button(
+                                    "theme",
+                                    usize::from(light),
+                                    self.t(label),
+                                    self.config.light_theme == light,
+                                )
+                                .on_click(cx.listener(
+                                    move |state, _, _, cx| {
+                                        state.config.light_theme = light;
+                                        cx.notify();
+                                    },
+                                ))
+                            }),
+                    ),
                 )
                 .child(
                     row().child(
@@ -2146,7 +2182,7 @@ impl Dashboard {
                 if let Some(error) = &status.error {
                     item = item.child(
                         div()
-                            .text_color(rgb(0xffa99e))
+                            .text_color(ERROR.color())
                             .child(active_language.notice(error).into_owned()),
                     );
                 }
@@ -2165,6 +2201,7 @@ impl Dashboard {
 
 impl Render for Dashboard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        LIGHT_THEME.set(self.config.light_theme);
         let description = match self.tab {
             Tab::Review => "ゲームを閉じると、日本時間の当日分を更新します。",
             Tab::History => "保存されたプレー、自己ベスト、記録更新",
@@ -2187,7 +2224,7 @@ impl Render for Dashboard {
             content = content.child(
                 panel()
                     .p_3()
-                    .text_color(rgb(0xffa99e))
+                    .text_color(ERROR.color())
                     .child(self.config.language.notice(error).into_owned()),
             );
         }
@@ -2201,8 +2238,8 @@ impl Render for Dashboard {
         div()
             .flex()
             .size_full()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
+            .bg(BG.color())
+            .text_color(TEXT.color())
             .font_family(self.config.language.font())
             .text_size(px(15.))
             .child(self.sidebar(cx))
@@ -2603,16 +2640,16 @@ fn row() -> Div {
 
 fn panel() -> Div {
     column()
-        .bg(rgb(PANEL))
+        .bg(PANEL.color())
         .rounded_lg()
         .border_1()
-        .border_color(rgb(LINE))
+        .border_color(LINE.color())
         .overflow_hidden()
 }
 
 fn muted(label: impl Into<gpui::SharedString>) -> Div {
     div()
-        .text_color(rgb(MUTED))
+        .text_color(MUTED.color())
         .text_size(px(13.))
         .child(label.into())
 }
@@ -2628,13 +2665,13 @@ fn button(
         .cursor_pointer()
         .rounded_md()
         .border_1()
-        .border_color(rgb(if active { ACCENT } else { LINE }))
-        .bg(rgb(if active { 0x243b38 } else { PANEL }))
-        .text_color(rgb(if active { ACCENT } else { TEXT }))
+        .border_color((if active { ACCENT } else { LINE }).color())
+        .bg((if active { ACTIVE } else { PANEL }).color())
+        .text_color((if active { ACCENT } else { TEXT }).color())
         .px_3()
         .py_2()
         .text_size(px(13.))
-        .hover(|element| element.bg(rgb(LINE)))
+        .hover(|element| element.bg(LINE.color()))
         .child(label.into())
 }
 

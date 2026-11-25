@@ -113,6 +113,10 @@ impl Language {
 
 // Columns: English, Korean, Simplified Chinese, Traditional Chinese (Hong Kong), Swedish.
 const CATALOG: &[(&str, [&str; 5])] = &[
+    ("テーマ", ["Theme", "테마", "主题", "主題", "Tema"]),
+    ("ライト", ["Light", "라이트", "浅色", "淺色", "Ljust"]),
+    ("ダーク", ["Dark", "다크", "深色", "深色", "Mörkt"]),
+    ("キー数", ["Keys", "키 수", "键数", "鍵數", "Antal tangenter"]),
     ("KSM のミス数は、フルコンボとパーフェクトを記録した譜面が対象です。", [
         "KSM miss statistics cover charts with a full combo or perfect result.",
         "KSM 미스 통계는 풀 콤보 또는 퍼펙트 기록이 있는 채보를 대상으로 합니다.",
