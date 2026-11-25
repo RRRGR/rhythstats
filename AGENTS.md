@@ -16,6 +16,7 @@
 
 ## Verification
 
+- After changing the application, run `cargo build --locked --release` and verify that `target/release/rhythstats.exe` is up to date before handing off the change.
 - Run the checks relevant to the change, such as `cargo fmt --check`, `cargo test --locked`, or `cargo build --locked`.
 - Report checks that could not be run and why.
 
