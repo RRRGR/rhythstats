@@ -62,6 +62,7 @@ struct Beatmap<'a> {
     title: &'a str,
     artist: &'a str,
     difficulty: &'a str,
+    keys: Option<u8>,
 }
 
 fn maps(bytes: &[u8]) -> Result<(HashMap<&str, Beatmap<'_>>, &str)> {
@@ -84,6 +85,29 @@ fn maps(bytes: &[u8]) -> Result<(HashMap<&str, Beatmap<'_>>, &str)> {
         r.string()?;
         let md5 = r.string()?;
         r.string()?;
+        r.bytes(15)?; // Ranked status, object counts and last modification time.
+        let circle_size = if version >= 20140609 {
+            r.bytes(4)?;
+            let size = f32::from_le_bytes(r.number()?).round() as u8;
+            r.bytes(16)?;
+            size
+        } else {
+            r.byte()?;
+            let size = r.byte()?;
+            r.bytes(10)?;
+            size
+        };
+        if version >= 20140609 {
+            for _ in 0..4 {
+                let stars = r.count()?;
+                r.bytes(stars * if version >= 20250107 { 10 } else { 14 })?;
+            }
+        }
+        r.bytes(12)?;
+        let points = r.count()?;
+        r.bytes(points * 17)?;
+        r.bytes(22)?;
+        let mode = r.byte()?;
         if !md5.is_empty() {
             result.insert(
                 md5,
@@ -95,20 +119,10 @@ fn maps(bytes: &[u8]) -> Result<(HashMap<&str, Beatmap<'_>>, &str)> {
                         artist
                     },
                     difficulty,
+                    keys: (mode == 3 && (1..=18).contains(&circle_size)).then_some(circle_size),
                 },
             );
         }
-        r.bytes(if version >= 20140609 { 39 } else { 27 })?;
-        if version >= 20140609 {
-            for _ in 0..4 {
-                let stars = r.count()?;
-                r.bytes(stars * if version >= 20250107 { 10 } else { 14 })?;
-            }
-        }
-        r.bytes(12)?;
-        let points = r.count()?;
-        r.bytes(points * 17)?;
-        r.bytes(23)?;
         r.string()?;
         r.string()?;
         r.bytes(2)?;
@@ -209,6 +223,24 @@ fn scores(bytes: &[u8], maps: &HashMap<&str, Beatmap<'_>>, player: &str) -> Resu
                 .checked_sub(621_355_968_000_000_000)
                 .map(|value| value / 10_000_000);
             let map = maps.get(hash);
+            let keys = (mode == 3)
+                .then(|| {
+                    [
+                        (15, 4),
+                        (16, 5),
+                        (17, 6),
+                        (18, 7),
+                        (19, 8),
+                        (24, 9),
+                        (26, 1),
+                        (27, 3),
+                        (28, 2),
+                    ]
+                    .into_iter()
+                    .find_map(|(bit, keys)| (mods & (1 << bit) != 0).then_some(keys))
+                    .or_else(|| map.and_then(|map| map.keys))
+                })
+                .flatten();
             plays.push(Play {
                 source: Source::Osu,
                 id: format!(
@@ -220,7 +252,7 @@ fn scores(bytes: &[u8], maps: &HashMap<&str, Beatmap<'_>>, player: &str) -> Resu
                     |map| map.title.to_owned(),
                 ),
                 artist: map.map_or("", |map| map.artist).to_owned(),
-                mode: ruleset.to_owned(),
+                mode: keys.map_or_else(|| ruleset.to_owned(), |keys| format!("{ruleset} {keys}K")),
                 level: map.map_or("", |map| map.difficulty).to_owned(),
                 variant: if mods == 0 {
                     String::new()
