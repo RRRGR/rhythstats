@@ -756,6 +756,7 @@ impl Dashboard {
         let make_row = |play: &Play, section: &str| {
             let update = updates.iter().find(|u| std::ptr::eq(u.play, play));
             let cells = play_cells(play, update, lang);
+            let (mode, keys) = mode_columns(play);
             let options = if !play.options.is_empty() {
                 &play.options
             } else if play.source != Source::Djmax && !play.variant.is_empty() {
@@ -777,9 +778,16 @@ impl Dashboard {
                         |l| l.iter().cloned().collect::<Vec<_>>().join("  "),
                     ),
                 title: play.title.clone(),
+                keys,
+                accuracy: osu_accuracy(play),
                 metadata: [
+                    if play.source == Source::Osu {
+                        &play.level
+                    } else {
+                        ""
+                    },
                     play.artist.as_str(),
-                    &play.mode,
+                    mode,
                     if play.source == Source::Djmax {
                         &play.variant
                     } else {
@@ -843,6 +851,7 @@ impl Dashboard {
                 lang.text("スコア"),
                 lang.text("クリア"),
                 lang.text("ミス数"),
+                lang.text("キー数"),
             ]
             .into_iter()
             .map(str::to_owned)
@@ -1021,7 +1030,7 @@ impl Dashboard {
                     .overflow_x_scroll()
                     .child(
                         panel()
-                            .min_w(px(1040.))
+                            .min_w(px(1100.))
                             .child(
                                 row()
                                     .px_4()
@@ -1040,6 +1049,7 @@ impl Dashboard {
                                             .w(px(HISTORY_LEVEL_WIDTH))
                                             .flex_shrink_0(),
                                     )
+                                    .child(muted(self.t("キー数")).w(px(56.)).flex_shrink_0())
                                     .child(muted(self.t("曲名")).flex_1().min_w_0())
                                     .children(
                                         [("スコア", 110.), ("クリア", 120.), ("ミス数", 100.)]
@@ -1065,12 +1075,13 @@ impl Dashboard {
                                     items.iter().find(|item| std::ptr::eq(item.play, *play))
                                 });
                                 let cells = play_cells(play, update, lang);
+                                let (mode, keys) = mode_columns(play);
                                 let metadata = [
                                     play.artist.as_str(),
                                     if dates && play.source == Source::Ksm {
                                         ""
                                     } else {
-                                        &play.mode
+                                        mode
                                     },
                                     if !dates && play.source == Source::Djmax {
                                         &play.variant
@@ -1093,7 +1104,7 @@ impl Dashboard {
                                 let mut details = column()
                                     .min_w_0()
                                     .flex_1()
-                                    .child(div().truncate().child(play.title.clone()))
+                                    .child(div().child(chart_title(play)))
                                     .child(muted(metadata).truncate());
                                 let options = if !play.options.is_empty() {
                                     &play.options
@@ -1135,19 +1146,25 @@ impl Dashboard {
                                         };
                                         difficulty
                                     })
+                                    .child(muted(keys).w(px(56.)).flex_shrink_0())
                                     .child(details)
-                                    .children(cells.into_iter().zip([110., 120., 100.]).map(
-                                        |((value, change), width)| {
-                                            column()
-                                                .w(px(width))
-                                                .flex_shrink_0()
-                                                .text_right()
-                                                .child(div().child(value))
-                                                .when_some(change, |cell, change| {
-                                                    cell.child(muted(change))
-                                                })
-                                        },
-                                    ))
+                                    .children(
+                                        cells.into_iter().zip([110., 120., 100.]).enumerate().map(
+                                            |(index, ((value, change), width))| {
+                                                column()
+                                                    .w(px(width))
+                                                    .flex_shrink_0()
+                                                    .text_right()
+                                                    .child(div().child(value))
+                                                    .when(index == 0, |cell| {
+                                                        cell.children(osu_accuracy(play).map(muted))
+                                                    })
+                                                    .when_some(change, |cell, change| {
+                                                        cell.child(muted(change))
+                                                    })
+                                            },
+                                        ),
+                                    )
                             })),
                     ),
             )
@@ -2488,6 +2505,45 @@ fn pagination(
 
 fn column() -> Div {
     div().flex().flex_col()
+}
+
+fn mode_columns(play: &Play) -> (&str, String) {
+    let mode = play.mode.trim();
+    match play.source {
+        Source::Bmz | Source::Beatoraja | Source::Djmax
+            if mode
+                .strip_suffix(['K', 'B'])
+                .and_then(|n| n.parse::<u8>().ok())
+                .is_some_and(|n| n > 0) =>
+        {
+            ("", mode.to_owned())
+        }
+        Source::Rizu
+            if mode
+                .split_once("key")
+                .is_some_and(|(n, _)| n.parse::<u8>().is_ok()) =>
+        {
+            ("", mode.replace("key", "K").replace("scratch", "S"))
+        }
+        Source::Osu if mode.starts_with("Mania ") => {
+            ("Mania", mode.trim_start_matches("Mania ").into())
+        }
+        _ => (mode, "-".into()),
+    }
+}
+
+fn chart_title(play: &Play) -> String {
+    if play.source == Source::Osu && !play.level.is_empty() {
+        format!("{}  [{}]", play.title, play.level)
+    } else {
+        play.title.clone()
+    }
+}
+
+fn osu_accuracy(play: &Play) -> Option<String> {
+    play.accuracy
+        .filter(|_| play.source == Source::Osu)
+        .map(|accuracy| format!("{accuracy:.2}%"))
 }
 
 fn play_cells(

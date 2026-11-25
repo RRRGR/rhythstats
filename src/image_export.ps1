@@ -67,7 +67,8 @@ if ($null -ne $data.stats_rows) {
 else {
 Draw $data.headers[0] $small $muted 24 108 65 22
 Draw $data.headers[1] $small $muted 90 108 150 22
-Draw $data.headers[2] $small $muted 250 108 150 22
+Draw $data.headers[2] $small $muted 250 108 94 22
+Draw $data.headers[7] $small $muted 347 108 62 22
 Draw $data.headers[3] $small $muted 410 108 320 22
 Draw $data.headers[4] $small $muted 745 108 130 22
 Draw $data.headers[5] $small $muted 885 108 150 22
@@ -83,12 +84,15 @@ foreach ($r in $data.rows) {
     $g.DrawLine($line, 24, $y, 1176, $y)
     Draw $r.time $small $muted 24 ($y+8) 65 22
     Draw $r.game $small $muted 90 ($y+8) 150 40
-    Draw $r.level $small $muted 250 ($y+8) 150 22
+    Draw $r.level $small $muted 250 ($y+8) 94 22
+    Draw $r.keys $small $muted 347 ($y+8) 62 22
     Draw $r.title $normal $white 410 ($y+6) 320 24
     Draw $r.metadata $small $muted 410 ($y+30) 320 20
     Draw $r.options $small $muted 410 ($y+50) 320 20
     Draw $r.score $normal $white 745 ($y+8) 130 24
-    Draw $r.score_change $small $muted 745 ($y+33) 130 40
+    $changeY = $y+33
+    if ($r.accuracy) { Draw $r.accuracy $small $muted 745 $changeY 130 20; $changeY += 20 }
+    Draw $r.score_change $small $muted 745 $changeY 130 32
     Draw $r.lamp $small $white 885 ($y+8) 150 24
     Draw $r.lamp_change $small $muted 885 ($y+33) 150 40
     Draw $r.misses $normal $white 1045 ($y+8) 130 24

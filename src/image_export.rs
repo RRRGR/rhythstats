@@ -13,6 +13,8 @@ pub struct ImageRow {
     pub level: String,
     pub title: String,
     pub metadata: String,
+    pub keys: String,
+    pub accuracy: Option<String>,
     pub options: String,
     pub score: String,
     pub score_change: Option<String>,

@@ -374,6 +374,8 @@ fn daily_image(dir: &Path, plays: &[Play], latest: &Play) -> Result<()> {
         .filter_map(|p| {
             let at = p.at.and_then(japan_time)?;
             (at.date_naive() == day).then(|| ImageRow {
+                keys: "-".into(),
+                accuracy: None,
                 section: String::new(),
                 game: "SDVX".into(),
                 time: at.format("%H:%M").to_string(),
@@ -394,9 +396,18 @@ fn daily_image(dir: &Path, plays: &[Play], latest: &Play) -> Result<()> {
     let ok = image_export::export(ImageData {
         title: format!("SOUND VOLTEX  {day}"),
         subtitle: "プレーログ".into(),
-        headers: ["時刻", "ゲーム", "レベル", "曲名", "スコア", "クリア", "EX"]
-            .map(String::from)
-            .to_vec(),
+        headers: [
+            "時刻",
+            "ゲーム",
+            "レベル",
+            "曲名",
+            "スコア",
+            "クリア",
+            "EX",
+            "キー数",
+        ]
+        .map(String::from)
+        .to_vec(),
         empty: String::new(),
         font: "Yu Gothic UI".into(),
         path: Some(temp.clone()),
