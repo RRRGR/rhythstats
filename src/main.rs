@@ -12,6 +12,7 @@ mod sources;
 mod startup;
 mod stats;
 mod store;
+mod theme;
 mod ui;
 mod worker;
 

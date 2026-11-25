@@ -394,6 +394,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                 sdvx_tracker.last_result.take().as_ref(),
                 &cached_plays,
                 &config.sdvx_screenshots,
+                config.light_theme,
             );
         }
         // OBS follows fixed filenames even when the selected game changes. Refresh

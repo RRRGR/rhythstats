@@ -7,6 +7,7 @@ use crate::{
     },
     sdvx_reports, startup,
     stats::{self, BmzFilter, Filter},
+    theme::{ImagePalette, ThemeColor, BG, LINE, MUTED, PANEL, TEXT},
     worker::{self, Command, Data},
 };
 use chrono::{Days, NaiveDate};
@@ -26,21 +27,13 @@ thread_local! {
     static LIGHT_THEME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-#[derive(Clone, Copy)]
-struct ThemeColor(u32, u32);
-
 impl ThemeColor {
     fn color(self) -> gpui::Rgba {
-        rgb(if LIGHT_THEME.get() { self.1 } else { self.0 })
+        rgb(self.value(LIGHT_THEME.get()))
     }
 }
 
-const BG: ThemeColor = ThemeColor(0x10141e, 0xf5f7fa);
 const SIDEBAR: ThemeColor = ThemeColor(0x151b28, 0xeaf0f5);
-const PANEL: ThemeColor = ThemeColor(0x1a2232, 0xffffff);
-const LINE: ThemeColor = ThemeColor(0x303b50, 0xd1dae3);
-const TEXT: ThemeColor = ThemeColor(0xeaf0fa, 0x192638);
-const MUTED: ThemeColor = ThemeColor(0xa7b4ca, 0x4c5e70);
 const ACCENT: ThemeColor = ThemeColor(0xa8eac9, 0x11603f);
 const ACTIVE: ThemeColor = ThemeColor(0x243b38, 0xdaf1e4);
 const ERROR: ThemeColor = ThemeColor(0xffa99e, 0xa02d24);
@@ -845,6 +838,7 @@ impl Dashboard {
             rows.extend(plays.iter().map(|p| make_row(p, "")));
         }
         let data = ImageData {
+            palette: ImagePalette::new(self.config.light_theme),
             title: format!(
                 "{}  {}",
                 lang.text("日次振り返り"),
@@ -1665,6 +1659,7 @@ impl Dashboard {
             );
         }
         let data = ImageData {
+            palette: ImagePalette::new(self.config.light_theme),
             title: lang.text("難易度別統計").to_owned(),
             subtitle: subtitle.join("  ·  "),
             headers: ["難易度", "平均ベスト", "平均最小ミス率", "最高ランプの分布"]

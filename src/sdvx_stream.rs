@@ -35,6 +35,7 @@ struct Scene {
 }
 
 struct Frame {
+    light_theme: bool,
     stage: Option<String>,
     title: Option<String>,
     result: Option<(Play, PathBuf)>,
@@ -72,6 +73,7 @@ impl Stream {
         result: Option<&(Play, PathBuf)>,
         plays: &Arc<[Play]>,
         screenshots: &Path,
+        light_theme: bool,
     ) {
         let day = today();
         if result.is_none()
@@ -95,6 +97,7 @@ impl Stream {
             screenshots.to_owned(),
         ));
         let _ = self.sender.send(Frame {
+            light_theme,
             stage,
             title,
             result: result.cloned(),
@@ -125,7 +128,7 @@ fn run(receiver: mpsc::Receiver<Frame>) {
         };
         let result = frame.result.take();
         if let Some((play, _)) = &result {
-            if let Err(e) = daily_image(&dir, &frame.plays, play) {
+            if let Err(e) = daily_image(&dir, &frame.plays, play, frame.light_theme) {
                 log_error(&dir, &e);
             }
         }
@@ -361,7 +364,7 @@ fn switch_obs(address: &str, scene: &Scene) -> Result<()> {
     Ok(())
 }
 
-fn daily_image(dir: &Path, plays: &[Play], latest: &Play) -> Result<()> {
+fn daily_image(dir: &Path, plays: &[Play], latest: &Play, light_theme: bool) -> Result<()> {
     use crate::image_export::{self, ImageData, ImageRow};
     let day = latest
         .at
@@ -394,6 +397,7 @@ fn daily_image(dir: &Path, plays: &[Play], latest: &Play) -> Result<()> {
         .collect();
     let temp = dir.join("sdvx-daily.tmp.png");
     let ok = image_export::export(ImageData {
+        palette: crate::theme::ImagePalette::new(light_theme),
         title: format!("SOUND VOLTEX  {day}"),
         subtitle: "プレーログ".into(),
         headers: [
@@ -439,16 +443,25 @@ mod tests {
             std::env::temp_dir().join(format!("rhythstats-overlay-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let frame = Frame {
+            light_theme: false,
             title: Some(play.title.clone()),
             stage: Some("result".into()),
             result: None,
             plays: vec![play.clone()].into(),
             screenshots: dir.clone(),
         };
-        daily_image(&dir, &frame.plays, &play).unwrap();
         let day = play.at.and_then(japan_time).unwrap().date_naive();
         let png = dir.join(format!("sdvx-{day}.png"));
-        assert_eq!(image::image_dimensions(&png).unwrap().0, 1200);
+        for (light, background, panel) in [
+            (false, [16, 20, 30], [26, 34, 50]),
+            (true, [245, 247, 250], [255, 255, 255]),
+        ] {
+            daily_image(&dir, &frame.plays, &play, light).unwrap();
+            let image = image::open(&png).unwrap().to_rgb8();
+            assert_eq!(image.width(), 1200);
+            assert_eq!(image.get_pixel(0, 0).0, background);
+            assert_eq!(image.get_pixel(17, 97).0, panel);
+        }
         write_overlay(&dir, &frame).unwrap();
         let html = fs::read_to_string(dir.join("sdvx-overlay.html")).unwrap();
         assert!(html.contains("A&lt;B") && html.contains("9900000"));

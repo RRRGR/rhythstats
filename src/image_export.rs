@@ -32,6 +32,7 @@ pub struct StatsImageRow {
 
 #[derive(Serialize)]
 pub struct ImageData {
+    pub palette: crate::theme::ImagePalette,
     pub title: String,
     pub subtitle: String,
     pub headers: Vec<String>,

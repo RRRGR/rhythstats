@@ -24,11 +24,14 @@ if ($height -gt 30000) { throw 'The table is too long to create a single image.'
 $bmp = New-Object System.Drawing.Bitmap(1200, $height)
 $g = [System.Drawing.Graphics]::FromImage($bmp)
 $g.TextRenderingHint = [System.Drawing.Text.TextRenderingHint]::AntiAliasGridFit
-$g.Clear([System.Drawing.ColorTranslator]::FromHtml('#10141e'))
-$white = [System.Drawing.Brushes]::White
-$muted = New-Object System.Drawing.SolidBrush([System.Drawing.ColorTranslator]::FromHtml('#a7b4ca'))
-$panel = New-Object System.Drawing.SolidBrush([System.Drawing.ColorTranslator]::FromHtml('#1a2232'))
-$line = New-Object System.Drawing.Pen([System.Drawing.ColorTranslator]::FromHtml('#303b50'))
+function ThemeColor([int]$rgb) {
+    [System.Drawing.Color]::FromArgb(255, [System.Drawing.Color]::FromArgb($rgb))
+}
+$g.Clear((ThemeColor $data.palette.background))
+$foreground = New-Object System.Drawing.SolidBrush((ThemeColor $data.palette.text))
+$muted = New-Object System.Drawing.SolidBrush((ThemeColor $data.palette.muted))
+$panel = New-Object System.Drawing.SolidBrush((ThemeColor $data.palette.panel))
+$line = New-Object System.Drawing.Pen((ThemeColor $data.palette.line))
 $normal = New-Object System.Drawing.Font($data.font, 12)
 $small = New-Object System.Drawing.Font($data.font, 10)
 $bold = New-Object System.Drawing.Font($data.font, 19, [System.Drawing.FontStyle]::Bold)
@@ -38,7 +41,7 @@ $fmt.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
 function Draw([string]$text, $font, $brush, [float]$x, [float]$y, [float]$w, [float]$h) {
     $g.DrawString($text, $font, $brush, (New-Object System.Drawing.RectangleF($x, $y, $w, $h)), $fmt)
 }
-Draw $data.title $bold $white 24 18 1150 40
+Draw $data.title $bold $foreground 24 18 1150 40
 Draw $data.subtitle $small $muted 24 61 1150 24
 $g.FillRectangle($panel, 16, 96, 1168, $height - 112)
 if ($null -ne $data.stats_rows) {
@@ -56,7 +59,7 @@ if ($null -ne $data.stats_rows) {
             if ($r.detail -and $i -eq 0) { $textX += 16 }
             $lineY = $y + 8
             foreach ($part in ($r.cells[$i] -split "`n")) {
-                Draw $part $small $white $textX $lineY ($widths[$i] - ($textX - $x[$i])) 20
+                Draw $part $small $foreground $textX $lineY ($widths[$i] - ($textX - $x[$i])) 20
                 $lineY += 20
             }
         }
@@ -77,7 +80,7 @@ $y = 140
 $lastSection = ''
 foreach ($r in $data.rows) {
     if ($r.section -and $r.section -ne $lastSection) {
-        Draw $r.section $normal $white 24 $y 1100 28
+        Draw $r.section $normal $foreground 24 $y 1100 28
         $y += 36
         $lastSection = $r.section
     }
@@ -86,22 +89,22 @@ foreach ($r in $data.rows) {
     Draw $r.game $small $muted 90 ($y+8) 150 40
     Draw $r.level $small $muted 250 ($y+8) 94 22
     Draw $r.keys $small $muted 347 ($y+8) 62 22
-    Draw $r.title $normal $white 410 ($y+6) 320 24
+    Draw $r.title $normal $foreground 410 ($y+6) 320 24
     Draw $r.metadata $small $muted 410 ($y+30) 320 20
     Draw $r.options $small $muted 410 ($y+50) 320 20
-    Draw $r.score $normal $white 745 ($y+8) 130 24
+    Draw $r.score $normal $foreground 745 ($y+8) 130 24
     $changeY = $y+33
     if ($r.accuracy) { Draw $r.accuracy $small $muted 745 $changeY 130 20; $changeY += 20 }
     Draw $r.score_change $small $muted 745 $changeY 130 32
-    Draw $r.lamp $small $white 885 ($y+8) 150 24
+    Draw $r.lamp $small $foreground 885 ($y+8) 150 24
     Draw $r.lamp_change $small $muted 885 ($y+33) 150 40
-    Draw $r.misses $normal $white 1045 ($y+8) 130 24
+    Draw $r.misses $normal $foreground 1045 ($y+8) 130 24
     Draw $r.misses_change $small $muted 1045 ($y+33) 130 40
     $y += 86
 }
 if (@($data.rows).Count -eq 0) { Draw $data.empty $normal $muted 24 $y 1100 30 }
 }
 if ($data.copy) { [System.Windows.Forms.Clipboard]::SetImage($bmp) } else { $bmp.Save($data.path, [System.Drawing.Imaging.ImageFormat]::Png) }
-$g.Dispose(); $bmp.Dispose(); $muted.Dispose(); $panel.Dispose(); $line.Dispose(); $normal.Dispose(); $small.Dispose(); $bold.Dispose(); $fmt.Dispose()
+$g.Dispose(); $bmp.Dispose(); $foreground.Dispose(); $muted.Dispose(); $panel.Dispose(); $line.Dispose(); $normal.Dispose(); $small.Dispose(); $bold.Dispose(); $fmt.Dispose()
 [Console]::Out.Write('ok')
 
