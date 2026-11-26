@@ -13,6 +13,10 @@ use std::{
 
 #[path = "bms_activity.rs"]
 mod activity;
+#[path = "bms_online.rs"]
+mod online;
+
+pub use online::refresh_tables;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Meta {
@@ -27,6 +31,8 @@ struct Meta {
 #[derive(Serialize, Deserialize)]
 struct Catalog {
     meta: HashMap<String, Meta>,
+    #[serde(default)]
+    hashes: HashMap<String, String>,
     charts: Vec<Chart>,
     notices: Vec<String>,
 }
@@ -384,6 +390,7 @@ fn bmz_catalog(root: &Path) -> Result<Catalog> {
     }
     Ok(Catalog {
         meta,
+        hashes,
         charts: out.charts,
         notices: out.notices,
     })
@@ -391,7 +398,8 @@ fn bmz_catalog(root: &Path) -> Result<Catalog> {
 
 pub fn bmz_with_refresh(root: &Path, profile: &str, force: bool) -> Result<Import> {
     let root = bmz_root(root);
-    let catalog = cached_catalog(Source::Bmz, &root, force, || bmz_catalog(&root))?;
+    let mut catalog = cached_catalog(Source::Bmz, &root, force, || bmz_catalog(&root))?;
+    online::merge(&mut catalog, Source::Bmz, &root);
     let meta = &catalog.meta;
     let mut out = Import {
         charts: catalog.charts,
@@ -688,13 +696,15 @@ fn beatoraja_catalog(root: &Path) -> Result<Catalog> {
     }
     Ok(Catalog {
         meta,
+        hashes,
         charts: out.charts,
         notices: out.notices,
     })
 }
 
 pub fn beatoraja_with_refresh(root: &Path, profile: &str, force: bool) -> Result<Import> {
-    let catalog = cached_catalog(Source::Beatoraja, root, force, || beatoraja_catalog(root))?;
+    let mut catalog = cached_catalog(Source::Beatoraja, root, force, || beatoraja_catalog(root))?;
+    online::merge(&mut catalog, Source::Beatoraja, root);
     let meta = &catalog.meta;
     let mut out = Import {
         charts: catalog.charts,
@@ -868,6 +878,7 @@ mod tests {
         let read = || {
             Ok(Catalog {
                 meta: HashMap::new(),
+                hashes: HashMap::new(),
                 charts: vec![],
                 notices: vec![],
             })

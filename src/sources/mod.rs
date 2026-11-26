@@ -12,6 +12,7 @@ pub mod sdvx;
 pub mod sdvx_capture;
 pub mod sdvx_frame;
 pub mod sdvx_hotkey;
+mod table_download;
 
 use anyhow::Context;
 use rusqlite::{Connection, OpenFlags};

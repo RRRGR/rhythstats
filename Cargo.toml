@@ -12,6 +12,8 @@ image = { version = "0.25.10", default-features = false, features = ["png", "jpe
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
 roxmltree = "0.20"
+regex = "1"
+url = "2"
 encoding_rs = "0.8"
 flate2 = "1"
 gpui = { version = "=0.2.2", default-features = false, features = ["windows-manifest"] }

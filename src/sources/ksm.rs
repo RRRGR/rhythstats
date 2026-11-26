@@ -1,7 +1,116 @@
 use crate::model::{Chart, Import, Kind, Lamp, Play, Source};
-use anyhow::{Context, Result};
-use std::{collections::HashMap, fs, path::Path};
+use anyhow::{ensure, Context, Result};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    path::Path,
+};
 use walkdir::WalkDir;
+
+const OS_US_URL: &str = "https://docs.google.com/spreadsheets/d/13KWwfk0_gyNdVad-8Bhy7F1r2mYRSykh9vC0qx6fSkM/gviz/tq?gid=144278610&tqx=out:json&headers=1&range=A:E";
+const OS_US_CACHE: &str = "ksm-os-us-v5";
+type TableRow = [String; 5];
+
+#[derive(Deserialize)]
+struct SheetResponse {
+    status: String,
+    table: Option<SheetTable>,
+}
+
+#[derive(Deserialize)]
+struct SheetTable {
+    cols: Vec<SheetColumn>,
+    rows: Vec<SheetRow>,
+}
+
+#[derive(Deserialize)]
+struct SheetColumn {
+    label: String,
+}
+
+#[derive(Deserialize)]
+struct SheetRow {
+    c: Vec<Option<SheetCell>>,
+}
+
+#[derive(Deserialize)]
+struct SheetCell {
+    v: serde_json::Value,
+}
+
+pub fn refresh_table() -> Result<()> {
+    let (_, raw) = super::table_download::get(OS_US_URL)?;
+    let rows = parse_table(&raw)?;
+    super::table_download::write_cache(OS_US_CACHE, &rows)
+}
+
+fn parse_table(raw: &[u8]) -> Result<Vec<TableRow>> {
+    let text = std::str::from_utf8(raw)?.trim();
+    let json = text
+        .strip_prefix("/*O_o*/")
+        .unwrap_or(text)
+        .trim_start()
+        .strip_prefix("google.visualization.Query.setResponse(")
+        .and_then(|body| body.strip_suffix(");"))
+        .context("OS/US v5: invalid Google Sheets response")?;
+    let response: SheetResponse = serde_json::from_str(json)?;
+    ensure!(
+        response.status == "ok",
+        "OS/US v5: Google Sheets query failed"
+    );
+    let table = response.table.context("OS/US v5: missing table")?;
+    ensure!(
+        table.cols.iter().map(|column| column.label.trim()).eq([
+            "os/us難易度",
+            "曲名",
+            "難易度",
+            "設定Lv",
+            "パッケージ"
+        ]),
+        "OS/US v5: unexpected columns"
+    );
+    let mut rows = Vec::new();
+    for row in table.rows {
+        let fields = row
+            .c
+            .into_iter()
+            .map(|cell| match cell.map(|cell| cell.v) {
+                Some(serde_json::Value::String(value)) => value.trim().to_owned(),
+                Some(serde_json::Value::Number(value)) => value.to_string(),
+                _ => String::new(),
+            })
+            .collect::<Vec<_>>();
+        if fields.iter().all(String::is_empty) {
+            continue;
+        }
+        let row: TableRow = fields
+            .try_into()
+            .ok()
+            .context("OS/US v5: unexpected row length")?;
+        ensure!(
+            (row[0].starts_with("os") || row[0].starts_with("us"))
+                && !row[1].is_empty()
+                && !row[2].is_empty()
+                && !row[3].is_empty(),
+            "OS/US v5: incomplete difficulty entry"
+        );
+        rows.push(row);
+    }
+    ensure!(!rows.is_empty(), "OS/US v5: empty difficulty table");
+    Ok(rows)
+}
+
+fn table_id(row: &TableRow) -> String {
+    let mut hash = Sha256::new();
+    for field in &row[1..] {
+        let field = norm(field);
+        hash.update((field.len() as u64).to_be_bytes());
+        hash.update(field.as_bytes());
+    }
+    format!("ksm:online:{:x}", hash.finalize())
+}
 
 fn norm(s: &str) -> String {
     s.trim()
@@ -66,17 +175,21 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
         anyhow::bail!("invalid K-Shoot MANIA profile name");
     }
     let score_root = root.join("score").join(profile);
-    if !score_root.is_dir() {
-        anyhow::bail!(
-            "K-Shoot MANIA score profile not found: {}",
-            score_root.display()
-        );
-    }
-    let rows: Vec<Vec<String>> = serde_json::from_str(include_str!("../../data/ksm-os-us.json"))?;
-    let mut out = Import::default();
+    ensure!(
+        root.is_dir(),
+        "K-Shoot MANIA folder not found: {}",
+        root.display()
+    );
+    let rows: Vec<TableRow> = super::table_download::read_cache(OS_US_CACHE).unwrap_or_default();
+    let mut out = Import {
+        ksm_os_us_loaded: !rows.is_empty(),
+        ..Import::default()
+    };
+    let ids: Vec<_> = rows.iter().map(table_id).collect();
+    let mut seen = HashSet::new();
     let mut index: HashMap<(String, String, String), Vec<usize>> = HashMap::new();
     for (i, row) in rows.iter().enumerate() {
-        if row.len() < 5 {
+        if !seen.insert(&ids[i]) {
             continue;
         }
         index
@@ -85,7 +198,7 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
             .push(i);
         out.charts.push(Chart {
             source: Source::Ksm,
-            id: format!("ksm:table:{i}"),
+            id: ids[i].clone(),
             title: row[1].clone(),
             artist: String::new(),
             mode: row[2].clone(),
@@ -95,7 +208,7 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
         });
         out.charts.push(Chart {
             source: Source::Ksm,
-            id: format!("ksm:table:{i}"),
+            id: ids[i].clone(),
             title: row[1].clone(),
             artist: String::new(),
             mode: row[2].clone(),
@@ -107,7 +220,8 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
     let mut unknown = 0usize;
     let mut malformed = 0usize;
     let mut unreadable = 0usize;
-    for entry in WalkDir::new(&score_root).into_iter() {
+    let entries = score_root.is_dir().then(|| WalkDir::new(&score_root));
+    for entry in entries.into_iter().flatten() {
         let entry = match entry {
             Ok(e) => e,
             Err(_) => {
@@ -170,7 +284,7 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
             None
         };
         let chart = if let Some(i) = found {
-            format!("ksm:table:{i}")
+            ids[i].clone()
         } else {
             unknown += 1;
             let id = format!("ksm:file:{relative_id}");
@@ -261,7 +375,7 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
         }
     }
     out.notices.push("K-Shoot MANIA の .ksc は設定別の累積ベスト記録です。スコアとランプは別々の日付不明の記録として扱い、累積回数から個別プレーを生成しません。診断ログはプレー履歴ではありません。".into());
-    if unknown > 0 {
+    if out.ksm_os_us_loaded && unknown > 0 {
         out.notices.push(format!("{unknown} 件のスコアファイルは OS/US v5 の譜面に一意に対応付けられなかったため、別譜面として扱います。"));
     }
     out.incomplete = unreadable > 0;
@@ -269,4 +383,27 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
         out.notices.push(format!("K-Shoot MANIA: 不正な値 {malformed} 件、読み取れないファイルまたはフォルダー {unreadable} 件をスキップしました。"));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn google_table_keeps_chart_id_when_difficulty_changes() -> Result<()> {
+        let source = r#"/*O_o*/
+google.visualization.Query.setResponse({"status":"ok","table":{
+    "cols":[{"label":"os/us難易度"},{"label":"曲名"},{"label":"難易度"},{"label":"設定Lv"},{"label":"パッケージ"}],
+    "rows":[{"c":[{"v":"os2"},{"v":"譜面"},{"v":"extended"},{"v":18},{"v":"Package"}]}]
+}});"#;
+        let rows = parse_table(source.as_bytes())?;
+        assert_eq!(rows[0], ["os2", "譜面", "extended", "18", "Package"]);
+        let mut updated = rows[0].clone();
+        updated[0] = "os3".into();
+        assert_eq!(table_id(&rows[0]), table_id(&updated));
+        updated[4] = "Other package".into();
+        assert_ne!(table_id(&rows[0]), table_id(&updated));
+        assert!(parse_table(b"<html>Sign in</html>").is_err());
+        Ok(())
+    }
 }

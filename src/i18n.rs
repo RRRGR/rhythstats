@@ -102,6 +102,14 @@ impl Language {
             ),
             ("読み込み: ", "読み込み: {error}"),
             ("保存先: ", "保存先: {error}"),
+            (
+                "設定ファイルを読み込めません: ",
+                "設定ファイルを読み込めません: {error}",
+            ),
+            (
+                "難易度表を更新できません: ",
+                "難易度表を更新できません: {error}",
+            ),
         ] {
             if let Some(details) = text.strip_prefix(prefix) {
                 return Cow::Owned(self.format(key, &[("error", details)]));
@@ -113,6 +121,9 @@ impl Language {
 
 // Columns: English, Korean, Simplified Chinese, Traditional Chinese (Hong Kong), Swedish.
 const CATALOG: &[(&str, [&str; 5])] = &[
+    ("難易度表を更新できません", ["Could not update difficulty tables", "난이도표를 업데이트할 수 없습니다", "无法更新难度表", "未能更新難度表", "Det gick inte att uppdatera svårighetstabellerna"]),
+    ("難易度表を更新できません: {error}", ["Could not update difficulty tables: {error}", "난이도표를 업데이트할 수 없습니다: {error}", "无法更新难度表：{error}", "未能更新難度表：{error}", "Det gick inte att uppdatera svårighetstabellerna: {error}"]),
+    ("設定ファイルを読み込めません: {error}", ["Could not read the settings file: {error}", "설정 파일을 읽을 수 없습니다: {error}", "无法读取设置文件：{error}", "未能讀取設定檔：{error}", "Det gick inte att läsa inställningsfilen: {error}"]),
     ("設定で入力計測を有効にする", ["Enable input tracking in Settings", "설정에서 입력 측정 켜기", "在设置中启用输入统计", "在設定中啟用輸入統計", "Aktivera inmatningsräkning i inställningarna"]),
     ("打鍵数の表示", ["Input count source", "입력 수 표시", "输入次数来源", "輸入次數來源", "Källa för tryckräkning"]),
     ("実測（RAW）", ["Raw (all selected inputs)", "실측 (선택한 입력 전체)", "实测（全部已选输入）", "實測（全部已選輸入）", "Rådata (alla valda inmatningar)"]),

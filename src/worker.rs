@@ -56,10 +56,11 @@ pub fn data_dir() -> PathBuf {
 }
 
 pub fn load_config() -> Config {
-    fs::read(data_dir().join("config.json"))
-        .ok()
-        .and_then(|bytes| parse_config(&bytes))
-        .unwrap_or_default()
+    match fs::read(data_dir().join("config.json")) {
+        Ok(bytes) => parse_config(&bytes).unwrap_or_default(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Config::detect_defaults(),
+        Err(_) => Config::default(),
+    }
 }
 
 fn parse_config(bytes: &[u8]) -> Option<Config> {
@@ -98,10 +99,22 @@ fn save_config(config: &Config) -> Result<()> {
     let dir = data_dir();
     fs::create_dir_all(&dir)?;
     let saved = dir.join("config.json");
-    let staging = dir.join("config.new.json");
+    if let Some(error) = config_read_error(&saved) {
+        anyhow::bail!("{error}");
+    }
+    let staging = dir.join(format!("config.{}.new.json", std::process::id()));
     fs::write(&staging, serde_json::to_vec_pretty(config)?)?;
     fs::rename(staging, saved)?;
     Ok(())
+}
+
+fn config_read_error(path: &std::path::Path) -> Option<String> {
+    match fs::read(path) {
+        Ok(bytes) if parse_config(&bytes).is_some() => None,
+        Ok(_) => Some(format!("設定ファイルを読み込めません: {}", path.display())),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => Some(format!("{}: {error}", path.display())),
+    }
 }
 
 fn scope(config: &Config, source: Source) -> String {
@@ -131,6 +144,13 @@ fn read_source(
     force: bool,
 ) -> Result<Import> {
     match source {
+        Source::Bmz if config.bmz.as_os_str().is_empty() => Ok(Import::default()),
+        Source::Beatoraja if config.beatoraja.as_os_str().is_empty() => Ok(Import::default()),
+        Source::Ksm if config.ksm.as_os_str().is_empty() => Ok(Import::default()),
+        Source::Osu if config.osu.as_os_str().is_empty() => Ok(Import::default()),
+        Source::Rizu if config.rizu.as_os_str().is_empty() => Ok(Import::default()),
+        Source::Etterna if config.etterna.as_os_str().is_empty() => Ok(Import::default()),
+        Source::Sdvx if config.sdvx_path.as_os_str().is_empty() => Ok(Import::default()),
         Source::Bmz => bms::bmz_with_refresh(&config.bmz, &config.bmz_profile, force),
         Source::Beatoraja => {
             bms::beatoraja_with_refresh(&config.beatoraja, &config.beatoraja_profile, force)
@@ -147,6 +167,33 @@ fn read_source(
         Source::Sdvx if config.sdvx_mode == SdvxMode::Helper => sdvx::read(&config.sdvx_path),
         Source::Sdvx => Ok(Import::default()),
     }
+}
+
+fn refresh_difficulty_tables(config: &Config) -> Option<Receiver<Vec<String>>> {
+    let bms = !config.bmz.as_os_str().is_empty() || !config.beatoraja.as_os_str().is_empty();
+    let ksm = !config.ksm.as_os_str().is_empty();
+    if !(bms || ksm) {
+        return None;
+    }
+    let config = config.clone();
+    let (output, result) = mpsc::channel();
+    if ksm {
+        let output = output.clone();
+        std::thread::spawn(move || {
+            let errors = ksm::refresh_table()
+                .err()
+                .map(|error| format!("K-Shoot MANIA OS/US v5: {error:#}"))
+                .into_iter()
+                .collect();
+            let _ = output.send(errors);
+        });
+    }
+    if bms {
+        std::thread::spawn(move || {
+            let _ = output.send(bms::refresh_tables(&config));
+        });
+    }
+    Some(result)
 }
 
 // The helper and our capture can observe the same result a few seconds apart.
@@ -357,12 +404,37 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
     let mut pending_review = BTreeMap::<Source, u8>::new();
     let mut last_full_scan = None::<Instant>;
     let mut next_scan = true;
-    let mut config_error = None;
+    let settings = dir.join("config.json");
+    let mut config_error = config_read_error(&settings);
+    if config != Config::default() && matches!(settings.try_exists(), Ok(false)) {
+        if let Err(error) = save_config(&config) {
+            config_error = Some(format!("設定を保存できません: {error:#}"));
+        }
+    }
+    let mut table_refresh_requested = true;
+    let mut table_refresh = None::<Receiver<Vec<String>>>;
+    let mut table_errors = Vec::new();
     let mut overlay_key = None;
     let mut overlay_error = None;
     let mut saved_config = None;
     let mut preferences_changed = false;
     loop {
+        if let Some(receiver) = &table_refresh {
+            match receiver.try_recv() {
+                Ok(errors) => {
+                    table_errors.extend(errors);
+                    next_scan = true;
+                    force = true;
+                }
+                Err(mpsc::TryRecvError::Disconnected) => table_refresh = None,
+                Err(mpsc::TryRecvError::Empty) => {}
+            }
+        }
+        if table_refresh_requested && table_refresh.is_none() {
+            table_refresh_requested = false;
+            table_refresh = refresh_difficulty_tables(&config);
+            table_errors.clear();
+        }
         if load_scope {
             data.status.clear();
             load_saved(&store, &config, &mut data)?;
@@ -527,7 +599,11 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             data.error = config_error
                 .clone()
                 .or_else(|| overlay_error.clone())
-                .or_else(|| ksm_capture_error.clone());
+                .or_else(|| ksm_capture_error.clone())
+                .or_else(|| {
+                    (!table_errors.is_empty())
+                        .then(|| format!("難易度表を更新できません: {}", table_errors.join(" / ")))
+                });
             let message = Data {
                 review,
                 saved_config: saved_config.take(),
@@ -544,6 +620,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             Ok(Command::Refresh) => {
                 next_scan = true;
                 force = true;
+                table_refresh_requested = true;
             }
             Ok(Command::ImportSdvx(path)) => {
                 data.loading = true;
@@ -583,6 +660,9 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                     Ok(()) => {
                         config_error = None;
                         saved_config = Some((*new_config).clone());
+                        table_refresh_requested |= config.bmz != new_config.bmz
+                            || config.beatoraja != new_config.beatoraja
+                            || config.ksm != new_config.ksm;
                         if config.ksm != new_config.ksm
                             || config.ksm_profile != new_config.ksm_profile
                         {

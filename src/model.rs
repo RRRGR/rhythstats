@@ -6,6 +6,9 @@ use std::{
     path::PathBuf,
 };
 
+#[path = "auto_detect.rs"]
+mod auto_detect;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize)]
 pub enum Source {
     Bmz,
@@ -219,6 +222,7 @@ pub struct Chart {
 #[derive(Default)]
 pub struct Import {
     pub incomplete: bool,
+    pub ksm_os_us_loaded: bool,
     pub player_activity: Option<crate::activity::GameActivity>,
     pub plays: Vec<Play>,
     pub charts: Vec<Chart>,
@@ -292,45 +296,26 @@ fn deserialize_overlay_games<'de, D: serde::Deserializer<'de>>(
 
 impl Default for Config {
     fn default() -> Self {
-        let steam = std::env::var_os("ProgramFiles(x86)")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"))
-            .join(r"Steam\userdata");
-        let screenshots = std::fs::read_dir(steam)
-            .ok()
-            .into_iter()
-            .flatten()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path().join(r"760\remote\960170\screenshots"))
-            .filter(|path| path.is_dir())
-            .max_by_key(|path| path.metadata().and_then(|m| m.modified()).ok())
-            .unwrap_or_default();
         let helper = crate::sources::sdvx::bundled_dir();
         let bundled = helper.join("sdvx_helper.exe").is_file();
-        let etterna = PathBuf::from(r"D:\Games\Etterna");
-        let etterna_profile = crate::sources::etterna::default_profile(&etterna);
         Self {
             language: Language::default(),
             light_theme: false,
             raw_counts: false,
             input_overlay_enabled: false,
-            bmz: r"D:\Games\bms\BMZ Player".into(),
+            bmz: PathBuf::new(),
             bmz_profile: "default".into(),
-            beatoraja: r"D:\Games\bms\beatoraja0.8.8-jre-win64 - コピー".into(),
+            beatoraja: PathBuf::new(),
             beatoraja_profile: "player1".into(),
-            ksm: r"D:\Download\kshootmania_v175a\kshootmania".into(),
+            ksm: PathBuf::new(),
             ksm_profile: "PLAYER".into(),
-            osu: r"D:\Games\osu!\Screenshots".into(),
-            djmax: r"D:\SteamLibrary\steamapps\common\DJMAX RESPECT V".into(),
-            djmax_screenshots: screenshots,
+            osu: PathBuf::new(),
+            djmax: PathBuf::new(),
+            djmax_screenshots: PathBuf::new(),
             djmax_capture: true,
-            rizu: r"D:\Games\soundsphere".into(),
-            etterna: if etterna.is_dir() {
-                etterna
-            } else {
-                PathBuf::new()
-            },
-            etterna_profile,
+            rizu: PathBuf::new(),
+            etterna: PathBuf::new(),
+            etterna_profile: "00000000".into(),
             sdvx_mode: if bundled {
                 SdvxMode::Helper
             } else {
@@ -349,6 +334,13 @@ impl Default for Config {
             stats_bmz_input: None,
             review_include_first: true,
         }
+    }
+}
+
+impl Config {
+    /// Detect common installation locations for a new configuration only.
+    pub fn detect_defaults() -> Self {
+        auto_detect::detect(Self::default())
     }
 }
 

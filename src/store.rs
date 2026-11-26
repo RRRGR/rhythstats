@@ -2,7 +2,7 @@ use crate::model::{Chart, Import, Kind, Play, Source};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     path::Path,
 };
@@ -92,7 +92,12 @@ impl Store {
             |row| row.get::<_, bool>(0),
         )?;
         let detect_updates = source == Source::Ksm && was_scanned && watching_ksm;
-        let records_changed = merge_records(&tx, scope, &import.plays, time, detect_updates)?;
+        let (plays, charts, migrated) = if source == Source::Ksm {
+            prepare_ksm(&tx, scope, import)?
+        } else {
+            (import.plays.clone(), import.charts.clone(), false)
+        };
+        let records_changed = merge_records(&tx, scope, &plays, time, detect_updates)?;
         let activity_changed = if let Some(activity) = &import.player_activity {
             tx.execute(
                 "INSERT INTO player_activity(scope,data) VALUES (?1,?2)
@@ -102,7 +107,7 @@ impl Store {
         } else {
             false
         };
-        let charts_changed = sync_catalog(&tx, scope, source, &import.charts)?;
+        let charts_changed = sync_catalog(&tx, scope, source, &charts)?;
         tx.execute("INSERT OR IGNORE INTO scanned (scope) VALUES (?1)", [scope])?;
         if let Some(stamp) = stamp {
             tx.execute(
@@ -113,8 +118,139 @@ impl Store {
             tx.execute("DELETE FROM import_state WHERE scope=?1", [scope])?;
         }
         tx.commit()?;
-        Ok(records_changed || charts_changed || activity_changed)
+        Ok(migrated || records_changed || charts_changed || activity_changed)
     }
+}
+
+fn ksm_key(title: &str, mode: &str, level: &str) -> (String, String, String) {
+    let norm = |s: &str| {
+        s.to_lowercase()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect()
+    };
+    (norm(title), norm(mode), norm(level))
+}
+
+// Retain old table entries offline and migrate only associations with unique evidence.
+fn prepare_ksm(
+    tx: &Transaction<'_>,
+    scope: &str,
+    import: &Import,
+) -> Result<(Vec<Play>, Vec<Chart>, bool)> {
+    let old_plays: Vec<Play> = read_json(tx, "SELECT data FROM records WHERE scope = ?1", scope)?;
+    let old_charts: Vec<Chart> = read_json(tx, "SELECT data FROM charts WHERE scope = ?1", scope)?;
+    let old_by_id: HashMap<_, _> = old_plays.iter().map(|p| (p.id.as_str(), p)).collect();
+    let mut candidates: HashMap<String, HashSet<String>> = HashMap::new();
+    if import.ksm_os_us_loaded {
+        // A score record ID identifies the same on-disk score across imports.
+        for play in &import.plays {
+            if play.kind == Kind::Snapshot && play.chart.starts_with("ksm:online:") {
+                if let Some(old) = old_by_id
+                    .get(play.id.as_str())
+                    .filter(|p| p.kind == Kind::Snapshot)
+                {
+                    if old.chart != play.chart {
+                        candidates
+                            .entry(old.chart.clone())
+                            .or_default()
+                            .insert(play.chart.clone());
+                    }
+                }
+            }
+        }
+        let mut index: HashMap<_, HashSet<String>> = HashMap::new();
+        for chart in &import.charts {
+            if chart.table.is_empty() && chart.id.starts_with("ksm:online:") {
+                index
+                    .entry(ksm_key(&chart.title, &chart.mode, &chart.level))
+                    .or_default()
+                    .insert(chart.id.clone());
+            }
+        }
+        // Use metadata only where no direct score-record evidence exists.
+        let mut old_keys: HashMap<_, HashSet<String>> = HashMap::new();
+        let mut has_chart_metadata = HashSet::new();
+        for chart in &old_charts {
+            if chart.table.is_empty() {
+                has_chart_metadata.insert(chart.id.clone());
+                old_keys
+                    .entry(ksm_key(&chart.title, &chart.mode, &chart.level))
+                    .or_default()
+                    .insert(chart.id.clone());
+            }
+        }
+        for play in &old_plays {
+            if !has_chart_metadata.contains(&play.chart) {
+                old_keys
+                    .entry(ksm_key(&play.title, &play.mode, &play.level))
+                    .or_default()
+                    .insert(play.chart.clone());
+            }
+        }
+        let mut metadata: HashMap<String, HashSet<String>> = HashMap::new();
+        for (key, old_ids) in old_keys {
+            if old_ids.len() == 1 && !key.0.is_empty() && !key.1.is_empty() && !key.2.is_empty() {
+                if let Some(ids) = index.get(&key) {
+                    metadata
+                        .entry(old_ids.into_iter().next().unwrap())
+                        .or_default()
+                        .extend(ids.iter().cloned());
+                }
+            }
+        }
+        for (old, ids) in metadata {
+            candidates.entry(old).or_insert(ids);
+        }
+    }
+    let mapping: HashMap<_, _> = candidates
+        .into_iter()
+        .filter_map(|(old, ids)| (ids.len() == 1).then(|| (old, ids.into_iter().next().unwrap())))
+        .collect();
+    let mut changed = false;
+    let mut write =
+        tx.prepare_cached("UPDATE records SET data = ?3 WHERE scope = ?1 AND id = ?2")?;
+    let mut retained = HashSet::new();
+    for old in &old_plays {
+        let mut play = old.clone();
+        if let Some(new) = mapping.get(&play.chart) {
+            if &play.chart != new {
+                play.chart.clone_from(new);
+                changed |=
+                    write.execute(params![scope, play.id, serde_json::to_string(&play)?])? > 0;
+            }
+        }
+        retained.insert(play.chart);
+    }
+    let mut plays = import.plays.clone();
+    for play in &mut plays {
+        if !play.chart.starts_with("ksm:online:") {
+            if let Some(old) = old_by_id.get(play.id.as_str()) {
+                let chart = mapping.get(&old.chart).unwrap_or(&old.chart);
+                if chart.starts_with("ksm:table:") || chart.starts_with("ksm:online:") {
+                    play.chart.clone_from(chart);
+                }
+            }
+        }
+    }
+    let mut charts = import.charts.clone();
+    let mut present: HashSet<_> = charts
+        .iter()
+        .map(|c| (c.id.clone(), c.table.clone()))
+        .collect();
+    for chart in old_charts {
+        if import.ksm_os_us_loaded && chart.table == "OS/US v5" {
+            continue;
+        }
+        if (retained.contains(&chart.id)
+            || (!import.ksm_os_us_loaded
+                && (chart.id.starts_with("ksm:table:") || chart.id.starts_with("ksm:online:"))))
+            && present.insert((chart.id.clone(), chart.table.clone()))
+        {
+            charts.push(chart);
+        }
+    }
+    Ok((plays, charts, changed))
 }
 
 fn merge_records(
@@ -248,6 +384,131 @@ fn read_json<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ksm_offline_retains_legacy_then_migrates_matching_records() -> Result<()> {
+        let mut store = Store::open(Path::new(":memory:"))?;
+        let snapshot: Play = serde_json::from_value(serde_json::json!({
+            "source":"Ksm", "id":"score:one", "chart":"ksm:table:1", "title":"Song",
+            "artist":"", "mode":"EXHAUST", "level":"17", "variant":"",
+            "at":null, "kind":"Snapshot"
+        }))?;
+        let mut attempt = snapshot.clone();
+        attempt.id = "live:one".into();
+        attempt.kind = Kind::Attempt;
+        let legacy = Chart {
+            source: Source::Ksm,
+            id: "ksm:table:1".into(),
+            title: "Song".into(),
+            artist: String::new(),
+            mode: "EXHAUST".into(),
+            level: "17".into(),
+            table: String::new(),
+            symbol: String::new(),
+        };
+        store.merge(
+            "ksm",
+            Source::Ksm,
+            &Import {
+                plays: vec![snapshot.clone(), attempt],
+                charts: vec![legacy],
+                ..Import::default()
+            },
+            0,
+            false,
+        )?;
+        let mut current = snapshot.clone();
+        current.chart = "ksm:file:one".into();
+        store.merge(
+            "ksm",
+            Source::Ksm,
+            &Import {
+                plays: vec![current.clone()],
+                ..Import::default()
+            },
+            0,
+            false,
+        )?;
+        let (plays, charts) = store.load("ksm")?;
+        assert!(plays.iter().all(|play| play.chart == "ksm:table:1"));
+        assert!(charts.iter().any(|chart| chart.id == "ksm:table:1"));
+        current.chart = "ksm:online:abc".into();
+        let online = Chart {
+            id: current.chart.clone(),
+            ..charts[0].clone()
+        };
+        store.merge(
+            "ksm",
+            Source::Ksm,
+            &Import {
+                ksm_os_us_loaded: true,
+                plays: vec![current],
+                charts: vec![online],
+                ..Import::default()
+            },
+            0,
+            false,
+        )?;
+        let (plays, charts) = store.load("ksm")?;
+        assert_eq!(plays.len(), 2);
+        assert!(plays.iter().all(|play| play.chart == "ksm:online:abc"));
+        assert!(!charts.iter().any(|chart| chart.id == "ksm:table:1"));
+        Ok(())
+    }
+
+    #[test]
+    fn ksm_ambiguous_metadata_does_not_reassign_history() -> Result<()> {
+        let mut store = Store::open(Path::new(":memory:"))?;
+        let play: Play = serde_json::from_value(serde_json::json!({
+            "source":"Ksm", "id":"live", "chart":"ksm:table:1", "title":"Song",
+            "artist":"", "mode":"EXHAUST", "level":"17", "variant":"",
+            "at":1, "kind":"Attempt"
+        }))?;
+        let chart = Chart {
+            source: Source::Ksm,
+            id: play.chart.clone(),
+            title: play.title.clone(),
+            artist: String::new(),
+            mode: play.mode.clone(),
+            level: play.level.clone(),
+            table: String::new(),
+            symbol: String::new(),
+        };
+        store.merge(
+            "ksm",
+            Source::Ksm,
+            &Import {
+                plays: vec![play],
+                charts: vec![chart.clone()],
+                ..Import::default()
+            },
+            0,
+            false,
+        )?;
+        let a = Chart {
+            id: "ksm:online:a".into(),
+            ..chart.clone()
+        };
+        let b = Chart {
+            id: "ksm:online:b".into(),
+            ..chart
+        };
+        store.merge(
+            "ksm",
+            Source::Ksm,
+            &Import {
+                ksm_os_us_loaded: true,
+                charts: vec![a, b],
+                ..Import::default()
+            },
+            0,
+            false,
+        )?;
+        let (plays, charts) = store.load("ksm")?;
+        assert_eq!(plays[0].chart, "ksm:table:1");
+        assert!(charts.iter().any(|chart| chart.id == "ksm:table:1"));
+        Ok(())
+    }
 
     #[test]
     fn replay_metrics_survive_reimport_without_the_replay() -> Result<()> {
