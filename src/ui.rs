@@ -2064,6 +2064,7 @@ impl Dashboard {
                     Source::Bmz => &self.config.bmz_profile,
                     Source::Beatoraja => &self.config.beatoraja_profile,
                     Source::Ksm => &self.config.ksm_profile,
+                    Source::Etterna => &self.config.etterna_profile,
                     _ => unreachable!(),
                 };
                 item = item.child(
@@ -2081,6 +2082,9 @@ impl Dashboard {
                                             state.config.beatoraja_profile.clone_from(&value)
                                         }
                                         Source::Ksm => state.config.ksm_profile.clone_from(&value),
+                                        Source::Etterna => {
+                                            state.config.etterna_profile.clone_from(&value)
+                                        }
                                         _ => {}
                                     }
                                     cx.notify();
@@ -2438,6 +2442,7 @@ impl PathField {
             Self::Game(Source::Osu) => &config.osu,
             Self::Game(Source::Djmax) => &config.djmax,
             Self::Game(Source::Rizu) => &config.rizu,
+            Self::Game(Source::Etterna) => &config.etterna,
             Self::Game(Source::Sdvx) => &config.sdvx_path,
             Self::Screenshots => &config.djmax_screenshots,
             Self::SdvxExe => &config.sdvx_exe,
@@ -2453,6 +2458,12 @@ impl PathField {
             Self::Game(Source::Osu) => config.osu = path,
             Self::Game(Source::Djmax) => config.djmax = path,
             Self::Game(Source::Rizu) => config.rizu = path,
+            Self::Game(Source::Etterna) => {
+                if path != config.etterna {
+                    config.etterna_profile = crate::sources::etterna::default_profile(&path);
+                    config.etterna = path;
+                }
+            }
             Self::Game(Source::Sdvx) => {
                 // Keep the existing directory scope when selecting its standard database.
                 if !(config.sdvx_path.is_dir()
@@ -2530,6 +2541,9 @@ fn profiles(config: &Config, source: Source) -> Option<Vec<String>> {
         }
         Source::Beatoraja => config.beatoraja.join("player"),
         Source::Ksm => config.ksm.join("score"),
+        Source::Etterna if !config.etterna.as_os_str().is_empty() => {
+            crate::sources::etterna::profiles_dir(&config.etterna)
+        }
         _ => return None,
     };
     let mut names = std::fs::read_dir(root)
@@ -2537,6 +2551,7 @@ fn profiles(config: &Config, source: Source) -> Option<Vec<String>> {
         .filter_map(Result::ok)
         .filter(|entry| entry.path().is_dir())
         .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| source != Source::Etterna || crate::sources::etterna::valid_profile(name))
         .collect::<Vec<_>>();
     names.sort();
     (!names.is_empty()).then_some(names)
@@ -2599,7 +2614,7 @@ fn column() -> Div {
 fn mode_columns(play: &Play) -> (&str, String) {
     let mode = play.mode.trim();
     match play.source {
-        Source::Bmz | Source::Beatoraja | Source::Djmax
+        Source::Bmz | Source::Beatoraja | Source::Djmax | Source::Etterna
             if mode
                 .strip_suffix(['K', 'B'])
                 .and_then(|n| n.parse::<u8>().ok())

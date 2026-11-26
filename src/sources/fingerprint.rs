@@ -217,6 +217,15 @@ pub fn source(config: &Config, source: Source) -> Option<String> {
             stamp.sqlite(&path)?;
             stamp.files(&path.parent()?.join("replays"), |_| true, |_, _| Some(()))?;
         }
+        Source::Etterna => {
+            if !config.etterna.as_os_str().is_empty() {
+                let profile =
+                    super::etterna::profile_dir(&config.etterna, &config.etterna_profile)?;
+                stamp.path(&profile.join("Etterna.xml"))?;
+                stamp.path(&profile.join("Etterna.xml.gz"))?;
+                stamp.sqlite(&super::etterna::cache_path(&config.etterna))?;
+            }
+        }
         Source::Sdvx if config.sdvx_mode == SdvxMode::Helper => {
             let path = if config.sdvx_path.is_dir() {
                 config.sdvx_path.join("sdvx_helper.db")

@@ -3811,6 +3811,7 @@ dependencies = [
  "gpui",
  "image",
  "lzma-rs",
+ "roxmltree",
  "rusqlite",
  "serde",
  "serde_json",

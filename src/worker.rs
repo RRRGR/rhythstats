@@ -1,6 +1,6 @@
 use crate::{
     model::{Chart, Config, Import, Kind, Play, SdvxMode, Source},
-    sources::{bms, djmax, ksm, osu, rizu, sdvx, sdvx_capture},
+    sources::{bms, djmax, etterna, ksm, osu, rizu, sdvx, sdvx_capture},
     store::Store,
 };
 use anyhow::{Context, Result};
@@ -112,6 +112,7 @@ fn scope(config: &Config, source: Source) -> String {
         Source::Osu => (&config.osu, String::new()),
         Source::Djmax => (&config.djmax, String::new()),
         Source::Rizu => (&config.rizu, String::new()),
+        Source::Etterna => (&config.etterna, config.etterna_profile.clone()),
         Source::Sdvx => (&config.sdvx_path, String::new()),
     };
     format!(
@@ -142,6 +143,7 @@ fn read_source(
             running && config.djmax_capture,
         ),
         Source::Rizu => rizu::read(&config.rizu),
+        Source::Etterna => etterna::read(&config.etterna, &config.etterna_profile),
         Source::Sdvx if config.sdvx_mode == SdvxMode::Helper => sdvx::read(&config.sdvx_path),
         Source::Sdvx => Ok(Import::default()),
     }
@@ -208,6 +210,15 @@ fn process_sources(system: &mut System, config: &Config) -> BTreeSet<Source> {
                 "osu!.exe" => Some(Source::Osu),
                 "djmax respect v.exe" => Some(Source::Djmax),
                 "rizu.exe" | "soundsphere.exe" => Some(Source::Rizu),
+                "etterna.exe" if !config.etterna.as_os_str().is_empty() => process
+                    .exe()
+                    .is_some_and(|exe| {
+                        sdvx_capture::same_executable(
+                            exe,
+                            &config.etterna.join("Program").join("Etterna.exe"),
+                        ) || sdvx_capture::same_executable(exe, &config.etterna.join("Etterna.exe"))
+                    })
+                    .then_some(Source::Etterna),
                 "love.exe" | "lovec.exe" => process
                     .exe()
                     .is_some_and(|exe| exe.starts_with(&config.rizu))

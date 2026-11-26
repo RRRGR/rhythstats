@@ -15,10 +15,11 @@ pub enum Source {
     Djmax,
     Rizu,
     Sdvx,
+    Etterna,
 }
 
 impl Source {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Bmz,
         Self::Beatoraja,
         Self::Ksm,
@@ -26,6 +27,7 @@ impl Source {
         Self::Djmax,
         Self::Rizu,
         Self::Sdvx,
+        Self::Etterna,
     ];
 
     pub fn label(self) -> &'static str {
@@ -37,6 +39,7 @@ impl Source {
             Self::Djmax => "DJMAX RESPECT V",
             Self::Rizu => "Rizu",
             Self::Sdvx => "SOUND VOLTEX",
+            Self::Etterna => "Etterna",
         }
     }
 
@@ -168,7 +171,7 @@ impl Play {
 
     pub fn metric(&self) -> Option<f64> {
         match self.source {
-            Source::Bmz | Source::Beatoraja | Source::Djmax | Source::Rizu => {
+            Source::Bmz | Source::Beatoraja | Source::Djmax | Source::Rizu | Source::Etterna => {
                 self.accuracy.or_else(|| {
                     let max = self.max_score.filter(|max| *max > 0)?;
                     Some(self.score? as f64 * 100.0 / max as f64)
@@ -226,6 +229,8 @@ pub struct Config {
     pub djmax_screenshots: PathBuf,
     pub djmax_capture: bool,
     pub rizu: PathBuf,
+    pub etterna: PathBuf,
+    pub etterna_profile: String,
     pub sdvx_mode: SdvxMode,
     pub sdvx_path: PathBuf,
     pub sdvx_exe: PathBuf,
@@ -281,6 +286,8 @@ impl Default for Config {
             .unwrap_or_default();
         let helper = crate::sources::sdvx::bundled_dir();
         let bundled = helper.join("sdvx_helper.exe").is_file();
+        let etterna = PathBuf::from(r"D:\Games\Etterna");
+        let etterna_profile = crate::sources::etterna::default_profile(&etterna);
         Self {
             language: Language::default(),
             light_theme: false,
@@ -297,6 +304,12 @@ impl Default for Config {
             djmax_screenshots: screenshots,
             djmax_capture: true,
             rizu: r"D:\Games\soundsphere".into(),
+            etterna: if etterna.is_dir() {
+                etterna
+            } else {
+                PathBuf::new()
+            },
+            etterna_profile,
             sdvx_mode: if bundled {
                 SdvxMode::Helper
             } else {
