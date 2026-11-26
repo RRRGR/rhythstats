@@ -257,7 +257,9 @@ impl Dashboard {
             window.activate_window();
         }
         self.publish_input_totals();
-        if self.tab == Tab::Settings || (self.tab == Tab::Review && self.config.raw_counts) {
+        if self.tab == Tab::Settings
+            || (self.config.raw_counts && matches!(self.tab, Tab::Review | Tab::History))
+        {
             let snapshot = self.live_input.snapshot();
             let display = (
                 snapshot.counts_total.values().sum(),
@@ -902,6 +904,10 @@ impl Dashboard {
                 }),
                 self.activity_line()
             ),
+            input_highlight: Some(crate::image_export::ImageHighlight {
+                label: lang.text("その日の打鍵数").to_owned(),
+                value: self.activity_values()[0].clone(),
+            }),
             headers: vec![
                 "",
                 lang.text("ゲーム"),
@@ -1023,6 +1029,15 @@ impl Dashboard {
             .when(self.filter == Filter::Game(Source::Bmz), |body| {
                 body.child(self.bmz_filters(false, cx))
             })
+            .child(
+                panel().px_4().py_3().child(
+                    row().gap_3().child(muted(self.t("累計打鍵数"))).child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .child(self.activity_values()[1].clone()),
+                    ),
+                ),
+            )
             .child(
                 row()
                     .gap_3()
@@ -1718,6 +1733,7 @@ impl Dashboard {
             palette: ImagePalette::new(self.config.light_theme),
             title: lang.text("難易度別統計").to_owned(),
             subtitle: subtitle.join("  ·  "),
+            input_highlight: None,
             headers: ["難易度", "平均ベスト", "平均最小ミス率", "最高ランプの分布"]
                 .into_iter()
                 .map(|s| lang.text(s).to_owned())

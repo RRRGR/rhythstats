@@ -34,6 +34,7 @@ $panel = New-Object System.Drawing.SolidBrush((ThemeColor $data.palette.panel))
 $line = New-Object System.Drawing.Pen((ThemeColor $data.palette.line))
 $normal = New-Object System.Drawing.Font($data.font, 12)
 $small = New-Object System.Drawing.Font($data.font, 10)
+$highlightFont = New-Object System.Drawing.Font($data.font, 26, [System.Drawing.FontStyle]::Bold)
 $bold = New-Object System.Drawing.Font($data.font, 19, [System.Drawing.FontStyle]::Bold)
 $fmt = New-Object System.Drawing.StringFormat
 $fmt.Trimming = [System.Drawing.StringTrimming]::EllipsisCharacter
@@ -41,13 +42,21 @@ $fmt.FormatFlags = [System.Drawing.StringFormatFlags]::NoWrap
 function Draw([string]$text, $font, $brush, [float]$x, [float]$y, [float]$w, [float]$h) {
     $g.DrawString($text, $font, $brush, (New-Object System.Drawing.RectangleF($x, $y, $w, $h)), $fmt)
 }
-Draw $data.title $bold $foreground 24 18 1150 40
+$titleWidth = 1150
+if ($null -ne $data.input_highlight) {
+    $titleWidth = 790
+    $g.FillRectangle($panel, 840, 12, 344, 72)
+    $g.DrawRectangle($line, 840, 12, 343, 71)
+    Draw $data.input_highlight.label $small $muted 858 18 308 18
+    Draw $data.input_highlight.value $highlightFont $foreground 858 36 308 38
+}
+Draw $data.title $bold $foreground 24 18 $titleWidth 40
 $subtitleLines = @($data.subtitle -split "`n", 2)
 if ($subtitleLines.Count -gt 1) {
-    Draw $subtitleLines[0] $small $muted 24 53 1150 21
-    Draw $subtitleLines[1] $small $muted 24 73 1150 21
+    Draw $subtitleLines[0] $small $muted 24 53 $titleWidth 21
+    Draw $subtitleLines[1] $small $muted 24 73 $titleWidth 21
 } else {
-    Draw $data.subtitle $small $muted 24 61 1150 24
+    Draw $data.subtitle $small $muted 24 61 $titleWidth 24
 }
 $g.FillRectangle($panel, 16, 96, 1168, $height - 112)
 if ($null -ne $data.stats_rows) {
@@ -111,6 +120,6 @@ foreach ($r in $data.rows) {
 if (@($data.rows).Count -eq 0) { Draw $data.empty $normal $muted 24 $y 1100 30 }
 }
 if ($data.copy) { [System.Windows.Forms.Clipboard]::SetImage($bmp) } else { $bmp.Save($data.path, [System.Drawing.Imaging.ImageFormat]::Png) }
-$g.Dispose(); $bmp.Dispose(); $foreground.Dispose(); $muted.Dispose(); $panel.Dispose(); $line.Dispose(); $normal.Dispose(); $small.Dispose(); $bold.Dispose(); $fmt.Dispose()
+$g.Dispose(); $bmp.Dispose(); $foreground.Dispose(); $muted.Dispose(); $panel.Dispose(); $line.Dispose(); $normal.Dispose(); $small.Dispose(); $highlightFont.Dispose(); $bold.Dispose(); $fmt.Dispose()
 [Console]::Out.Write('ok')
 

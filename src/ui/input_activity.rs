@@ -15,7 +15,7 @@ impl Dashboard {
         }
     }
 
-    fn activity_values(&self) -> [String; 3] {
+    pub(super) fn activity_values(&self) -> [String; 3] {
         let (day, lifetime) = self.data.activity.totals(self.filter, self.date);
         let (presses, all) = if self.config.raw_counts {
             (
@@ -37,26 +37,17 @@ impl Dashboard {
     }
 
     pub(super) fn activity_line(&self) -> String {
-        let [daily, total, time] = self.activity_values();
+        let [_, _, time] = self.activity_values();
         let mode = self.t(if self.config.raw_counts {
             "実測（RAW）"
         } else {
             "履歴から推定"
         });
-        format!(
-            "{} · {} {} · {} {} · {} {}",
-            mode,
-            self.t("その日の打鍵数"),
-            daily,
-            self.t("累計打鍵数"),
-            total,
-            self.t("その日の演奏時間（推定）"),
-            time
-        )
+        format!("{} · {} {}", mode, self.t("その日の演奏時間（推定）"), time)
     }
 
     pub(super) fn activity_summary(&self, cx: &mut Context<Self>) -> Div {
-        let values = self.activity_values();
+        let [daily, _, time] = self.activity_values();
         let needs_setup = self.config.raw_counts && !self.live_input.snapshot().enabled;
         panel()
             .p_4()
@@ -85,15 +76,17 @@ impl Dashboard {
             )
             .child(
                 row().flex_wrap().gap_5().children(
-                    ["その日の打鍵数", "累計打鍵数", "その日の演奏時間（推定）"]
-                        .into_iter()
-                        .zip(values)
-                        .map(|(label, value)| {
-                            column()
-                                .gap_1()
-                                .child(muted(self.t(label)))
-                                .child(div().text_size(px(22.)).child(value))
-                        }),
+                    [
+                        ("その日の打鍵数", daily),
+                        ("その日の演奏時間（推定）", time),
+                    ]
+                    .into_iter()
+                    .map(|(label, value)| {
+                        column()
+                            .gap_1()
+                            .child(muted(self.t(label)))
+                            .child(div().text_size(px(22.)).child(value))
+                    }),
                 ),
             )
             .when(needs_setup, |card| {

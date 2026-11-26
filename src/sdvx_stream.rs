@@ -400,6 +400,7 @@ fn daily_image(dir: &Path, plays: &[Play], latest: &Play, light_theme: bool) -> 
         palette: crate::theme::ImagePalette::new(light_theme),
         title: format!("SOUND VOLTEX  {day}"),
         subtitle: "プレーログ".into(),
+        input_highlight: None,
         headers: [
             "時刻",
             "ゲーム",
