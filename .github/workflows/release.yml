@@ -23,6 +23,11 @@ jobs:
         env:
           RELEASE_TAG: ${{ github.ref_name }}
         run: ./scripts/package-release.ps1 -Binary ./target/release/rhythstats.exe -Tag $env:RELEASE_TAG
+      - name: Smoke test extracted distributions
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: ./scripts/smoke-release.ps1 -Archives "dist/RhythStats-$env:RELEASE_TAG.zip", "dist/RhythStats-$env:RELEASE_TAG-with-sdvx_helper.zip"
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}

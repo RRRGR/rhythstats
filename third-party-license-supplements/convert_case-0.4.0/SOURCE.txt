@@ -1,0 +1,7 @@
+Repository: https://github.com/rutrum/convert-case
+Revision: 300d9eef9e8c970e15f324afbc3df8b6a4ebbf71
+Revision evidence: published crate .cargo_vcs_info.json
+The published crate and this revision have no project-level license text.
+upstream-Cargo.toml reproduces the crate manifest license and author metadata.
+MIT-SPDX-template.txt is the generic MIT template from https://spdx.org/licenses/MIT.txt, not a file from this project. Its copyright placeholders are unfilled because no project copyright notice was found.
+The upstream author metadata is not a substitute for a confirmed copyright notice. Review the applicable attribution before distribution.

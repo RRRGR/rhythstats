@@ -1,0 +1,7 @@
+Repository: https://github.com/reem/rust-mac
+Revision: 66afc663b68a65633ea165c742b5a9c6734581c2
+Revision evidence: upstream 0.1.1 release tag; published crate has no VCS metadata
+The published crate and this revision have no project-level license text.
+upstream-Cargo.toml reproduces the crate manifest license and author metadata.
+MIT-SPDX-template.txt is the generic MIT template from https://spdx.org/licenses/MIT.txt, not a file from this project. Its copyright placeholders are unfilled because no project copyright notice was found.
+The upstream author metadata is not a substitute for a confirmed copyright notice. Review the applicable attribution before distribution.

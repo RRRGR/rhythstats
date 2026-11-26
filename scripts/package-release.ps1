@@ -10,6 +10,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $binaryPath = (Resolve-Path -LiteralPath $Binary).Path
+& (Join-Path $PSScriptRoot 'check-release-imports.ps1') -Binary $binaryPath
 $manifest = Get-Content -Raw (Join-Path $root 'Cargo.toml')
 if ($manifest -notmatch '(?m)^version\s*=\s*"([^"]+)"\s*$') { throw 'Package version missing from Cargo.toml.' }
 $versionTag = 'v' + $Matches[1]

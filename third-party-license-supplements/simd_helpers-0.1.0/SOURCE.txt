@@ -1,0 +1,7 @@
+Repository: https://github.com/lu-zero/simd_helpers
+Revision: ca1a2f84aa386d758e98f8a609d990263932fb85
+Revision evidence: published crate .cargo_vcs_info.json
+The published crate and this revision have no project-level license text.
+upstream-Cargo.toml reproduces the crate manifest license and author metadata.
+MIT-SPDX-template.txt is the generic MIT template from https://spdx.org/licenses/MIT.txt, not a file from this project. Its copyright placeholders are unfilled because no project copyright notice was found.
+The upstream author metadata is not a substitute for a confirmed copyright notice. Review the applicable attribution before distribution.
