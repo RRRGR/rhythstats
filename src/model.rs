@@ -194,6 +194,7 @@ pub struct Chart {
 
 #[derive(Default)]
 pub struct Import {
+    pub incomplete: bool,
     pub player_activity: Option<crate::activity::GameActivity>,
     pub plays: Vec<Play>,
     pub charts: Vec<Chart>,

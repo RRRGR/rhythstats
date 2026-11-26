@@ -49,9 +49,20 @@ fn lamp(gauge: &str, clear: i64) -> Option<Lamp> {
     })
 }
 
+pub(super) fn valid_profile(profile: &str) -> bool {
+    !profile.is_empty() && profile != "." && profile != ".." && !profile.contains(['/', '\\', ':'])
+}
+
+pub(super) fn auxiliary_base(chart: &Path) -> Option<std::path::PathBuf> {
+    let stem = chart.file_stem()?.to_str()?;
+    let suffix = "_additional";
+    stem.to_ascii_lowercase()
+        .ends_with(suffix)
+        .then(|| chart.with_file_name(format!("{}.ksh", &stem[..stem.len() - suffix.len()])))
+}
+
 pub fn read(root: &Path, profile: &str) -> Result<Import> {
-    if profile.is_empty() || profile == "." || profile == ".." || profile.contains(['/', '\\', ':'])
-    {
+    if !valid_profile(profile) {
         anyhow::bail!("invalid K-Shoot MANIA profile name");
     }
     let score_root = root.join("score").join(profile);
@@ -118,24 +129,11 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
         // Some installations contain auxiliary *_additional.ksc files. Their
         // relationship to the original score is not documented by KSM v1, so
         // use the base chart only for display and keep the record separate.
-        let auxiliary = relative
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .is_some_and(|s| s.to_ascii_lowercase().ends_with("_additional"));
+        let base = auxiliary_base(&chart_path);
+        let auxiliary = base.is_some();
         let header = chart_header(&chart_path)
-            .or_else(|_| {
-                let stem = chart_path
-                    .file_stem()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("");
-                if auxiliary {
-                    chart_header(
-                        &chart_path.with_file_name(format!("{}.ksh", &stem[..stem.len() - 11])),
-                    )
-                } else {
-                    Err(anyhow::anyhow!("chart metadata unavailable"))
-                }
-            })
+            .ok()
+            .or_else(|| chart_header(&base?).ok())
             .unwrap_or_default();
         let title = header.get("title").cloned().unwrap_or_else(|| {
             relative
@@ -265,6 +263,7 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
     if unknown > 0 {
         out.notices.push(format!("{unknown} 件のスコアファイルは OS/US v5 の譜面に一意に対応付けられなかったため、別譜面として扱います。"));
     }
+    out.incomplete = unreadable > 0;
     if malformed > 0 || unreadable > 0 {
         out.notices.push(format!("K-Shoot MANIA: 不正な値 {malformed} 件、読み取れないファイルまたはフォルダー {unreadable} 件をスキップしました。"));
     }

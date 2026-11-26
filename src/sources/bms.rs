@@ -2,6 +2,7 @@ use super::open_sqlite;
 use crate::model::{BmzInput, BmzRule, Chart, Import, Kind, Lamp, Play, Source};
 use anyhow::{Context, Result};
 use flate2::read::GzDecoder;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
@@ -13,7 +14,7 @@ use std::{
 #[path = "bms_activity.rs"]
 mod activity;
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct Meta {
     title: String,
     artist: String,
@@ -21,6 +22,93 @@ struct Meta {
     level: String,
     notes: i64,
     length_ms: Option<i64>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Catalog {
+    meta: HashMap<String, Meta>,
+    charts: Vec<Chart>,
+    notices: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct CachedCatalog {
+    version: u32,
+    root: PathBuf,
+    fingerprint: String,
+    catalog: Catalog,
+}
+
+// Cache failures never prevent a full catalog import.
+fn cached_catalog(
+    source: Source,
+    root: &Path,
+    force: bool,
+    read: impl FnOnce() -> Result<Catalog>,
+) -> Result<Catalog> {
+    cached_catalog_in(
+        &crate::worker::data_dir().join("catalog-cache"),
+        source,
+        root,
+        force,
+        read,
+    )
+}
+
+fn cached_catalog_in(
+    dir: &Path,
+    source: Source,
+    root: &Path,
+    force: bool,
+    read: impl FnOnce() -> Result<Catalog>,
+) -> Result<Catalog> {
+    let name = match source {
+        Source::Bmz => "bmz.json",
+        Source::Beatoraja => "beatoraja.json",
+        _ => return read(),
+    };
+    let path = dir.join(name);
+    let fingerprint = super::fingerprint::catalog(source, root);
+    if !force && fingerprint.is_some() {
+        let cached = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<CachedCatalog>(&bytes).ok());
+        if let Some(cache) = cached {
+            if cache.version == 1
+                && cache.root == root
+                && Some(&cache.fingerprint) == fingerprint.as_ref()
+                && super::fingerprint::catalog(source, root) == fingerprint
+            {
+                return Ok(cache.catalog);
+            }
+        }
+    }
+    let catalog = read()?;
+    // A table that could not be read may recover without its metadata changing.
+    if !catalog.notices.is_empty() {
+        return Ok(catalog);
+    }
+    if let Some(key) = fingerprint {
+        if super::fingerprint::catalog(source, root).as_ref() == Some(&key) {
+            let entry = CachedCatalog {
+                version: 1,
+                root: root.to_owned(),
+                fingerprint: key,
+                catalog,
+            };
+            if let Ok(bytes) = serde_json::to_vec(&entry) {
+                if std::fs::create_dir_all(dir).is_ok() {
+                    let temp = dir.join(format!("{name}.{}.tmp", std::process::id()));
+                    if std::fs::write(&temp, bytes).is_ok() {
+                        let _ = std::fs::rename(&temp, &path);
+                    }
+                    let _ = std::fs::remove_file(temp);
+                }
+            }
+            return Ok(entry.catalog);
+        }
+    }
+    Ok(catalog)
 }
 fn lamp(n: i64) -> Option<Lamp> {
     let name = match n {
@@ -201,7 +289,15 @@ fn id_for(sha: &str, md5: &str, hashes: &HashMap<String, String>) -> String {
             .unwrap_or_else(|| md5.to_ascii_lowercase())
     }
 }
-fn bmz_root(root: &Path) -> PathBuf {
+pub(super) fn profile_or<'a>(name: &'a str, default: &'a str) -> &'a str {
+    if name.is_empty() {
+        default
+    } else {
+        name
+    }
+}
+
+pub(super) fn bmz_root(root: &Path) -> PathBuf {
     if root.join("library.db").exists() {
         return root.to_owned();
     }
@@ -210,8 +306,7 @@ fn bmz_root(root: &Path) -> PathBuf {
         .map(|p| p.join("BMZ Player"))
         .unwrap_or_else(|| root.to_owned())
 }
-pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
-    let root = bmz_root(root);
+fn bmz_catalog(root: &Path) -> Result<Catalog> {
     let db = open_sqlite(&root.join("library.db"))?;
     let mut out = Import::default();
     let mut meta = HashMap::new();
@@ -286,11 +381,24 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
             symbol.unwrap_or_default(),
         ));
     }
-    let profile = if profile.is_empty() {
-        "default"
-    } else {
-        profile
+    Ok(Catalog {
+        meta,
+        charts: out.charts,
+        notices: out.notices,
+    })
+}
+
+pub fn bmz_with_refresh(root: &Path, profile: &str, force: bool) -> Result<Import> {
+    let root = bmz_root(root);
+    let catalog = cached_catalog(Source::Bmz, &root, force, || bmz_catalog(&root))?;
+    let meta = &catalog.meta;
+    let mut out = Import {
+        charts: catalog.charts,
+        incomplete: !catalog.notices.is_empty(),
+        notices: catalog.notices,
+        ..Import::default()
     };
+    let profile = profile_or(profile, "default");
     let score_path = root.join("profiles").join(profile).join("score.db");
     let scores = open_sqlite(&score_path)
         .with_context(|| format!("opening BMZ profile {}", score_path.display()))?;
@@ -483,7 +591,7 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
     Ok(out)
 }
 
-pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
+fn beatoraja_catalog(root: &Path) -> Result<Catalog> {
     let mut out = Import::default();
     let mut meta = HashMap::new();
     let mut hashes = HashMap::new();
@@ -577,11 +685,23 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
             }
         }
     }
-    let profile = if profile.is_empty() {
-        "player1"
-    } else {
-        profile
+    Ok(Catalog {
+        meta,
+        charts: out.charts,
+        notices: out.notices,
+    })
+}
+
+pub fn beatoraja_with_refresh(root: &Path, profile: &str, force: bool) -> Result<Import> {
+    let catalog = cached_catalog(Source::Beatoraja, root, force, || beatoraja_catalog(root))?;
+    let meta = &catalog.meta;
+    let mut out = Import {
+        charts: catalog.charts,
+        incomplete: !catalog.notices.is_empty(),
+        notices: catalog.notices,
+        ..Import::default()
     };
+    let profile = profile_or(profile, "player1");
     let dir = root.join("player").join(profile);
     let db = open_sqlite(&dir.join("score.db"))?;
     out.player_activity = activity::player(&db);
@@ -734,6 +854,36 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reuses_catalog_after_score_changes_and_rebuilds_on_table_changes() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "rhythstats-bms-catalog-test-{}",
+            std::process::id()
+        ));
+        let cache = dir.join("cache");
+        std::fs::create_dir_all(dir.join("table"))?;
+        std::fs::write(dir.join("songdata.db"), b"catalog")?;
+        let read = || {
+            Ok(Catalog {
+                meta: HashMap::new(),
+                charts: vec![],
+                notices: vec![],
+            })
+        };
+        let source = Source::Beatoraja;
+        cached_catalog_in(&cache, source, &dir, true, read)?;
+        std::fs::write(dir.join("score.db"), b"new score")?;
+        cached_catalog_in(&cache, source, &dir, false, || {
+            panic!("unexpected catalog scan")
+        })?;
+        std::fs::write(dir.join("table/example.bmt"), b"updated table")?;
+        assert!(
+            cached_catalog_in(&cache, source, &dir, false, || anyhow::bail!("cache miss")).is_err()
+        );
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 
     #[test]
     fn recognizes_local_bmz_classifications_and_legacy_columns() {

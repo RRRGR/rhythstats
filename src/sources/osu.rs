@@ -388,6 +388,7 @@ pub fn read(path: &Path) -> Result<Import> {
     let (maps, player) = match maps(&metadata) {
         Ok(result) => result,
         Err(error) => {
+            import.incomplete = true;
             import
                 .notices
                 .push(format!("譜面名を取得できません: {error}"));

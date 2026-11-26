@@ -23,6 +23,7 @@ impl Store {
                 data TEXT NOT NULL, PRIMARY KEY (scope, chart_id, category)
             );
             CREATE TABLE IF NOT EXISTS player_activity (scope TEXT PRIMARY KEY, data TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS import_state (scope TEXT PRIMARY KEY, stamp TEXT NOT NULL, notices TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS scanned (scope TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS catalog_state (scope TEXT PRIMARY KEY, signature TEXT NOT NULL);",
         )?;
@@ -45,6 +46,18 @@ impl Store {
         .pop())
     }
 
+    pub fn cached_notices(&self, scope: &str, stamp: &str) -> Result<Option<Vec<String>>> {
+        let notices: Option<String> = self
+            .0
+            .query_row(
+                "SELECT notices FROM import_state WHERE scope=?1 AND stamp=?2",
+                params![scope, stamp],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(notices.and_then(|json| serde_json::from_str(&json).ok()))
+    }
+
     pub fn merge(
         &mut self,
         scope: &str,
@@ -52,6 +65,18 @@ impl Store {
         import: &Import,
         time: i64,
         watching_ksm: bool,
+    ) -> Result<bool> {
+        self.merge_checked(scope, source, import, time, watching_ksm, None)
+    }
+
+    pub fn merge_checked(
+        &mut self,
+        scope: &str,
+        source: Source,
+        import: &Import,
+        time: i64,
+        watching_ksm: bool,
+        stamp: Option<&str>,
     ) -> Result<bool> {
         let tx = self.0.transaction()?;
         let was_scanned = tx.query_row(
@@ -72,6 +97,14 @@ impl Store {
         };
         let charts_changed = sync_catalog(&tx, scope, source, &import.charts)?;
         tx.execute("INSERT OR IGNORE INTO scanned (scope) VALUES (?1)", [scope])?;
+        if let Some(stamp) = stamp {
+            tx.execute(
+                "INSERT OR REPLACE INTO import_state(scope,stamp,notices) VALUES (?1,?2,?3)",
+                params![scope, stamp, serde_json::to_string(&import.notices)?],
+            )?;
+        } else {
+            tx.execute("DELETE FROM import_state WHERE scope=?1", [scope])?;
+        }
         tx.commit()?;
         Ok(records_changed || charts_changed || activity_changed)
     }

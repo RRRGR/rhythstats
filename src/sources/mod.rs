@@ -1,5 +1,6 @@
 pub mod bms;
 pub mod djmax;
+pub mod fingerprint;
 pub mod ksm;
 pub mod osu;
 mod replay_cache;

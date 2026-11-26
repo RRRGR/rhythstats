@@ -24,13 +24,14 @@ pub enum Command {
     ImportSdvx(PathBuf),
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Data {
     pub activity: Arc<crate::activity::ActivityIndex>,
     pub plays: Arc<[Play]>,
     pub charts: Arc<[Chart]>,
     pub status: BTreeMap<Source, Status>,
     pub running: BTreeSet<Source>,
+    pub loading: bool,
     pub review: bool,
     pub error: Option<String>,
     pub saved_config: Option<Config>,
@@ -126,10 +127,13 @@ fn read_source(
     source: Source,
     djmax: &mut djmax::Tracker,
     running: bool,
+    force: bool,
 ) -> Result<Import> {
     match source {
-        Source::Bmz => bms::bmz(&config.bmz, &config.bmz_profile),
-        Source::Beatoraja => bms::beatoraja(&config.beatoraja, &config.beatoraja_profile),
+        Source::Bmz => bms::bmz_with_refresh(&config.bmz, &config.bmz_profile, force),
+        Source::Beatoraja => {
+            bms::beatoraja_with_refresh(&config.beatoraja, &config.beatoraja_profile, force)
+        }
         Source::Ksm => ksm::read(&config.ksm, &config.ksm_profile),
         Source::Osu => osu::read(&config.osu),
         Source::Djmax => djmax.scan(
@@ -240,6 +244,88 @@ pub fn start(config: Config) -> (Sender<Command>, Receiver<Data>) {
     (commands, events)
 }
 
+// Record an input stamp with the records it describes. If a game writes during the
+// import, keep the imported data and retry the source on the next scan.
+fn import_source(
+    store: &mut Store,
+    config: &Config,
+    source: Source,
+    now: i64,
+    watching_ksm: bool,
+    force: bool,
+    read: impl FnOnce(bool) -> Result<Import>,
+) -> Result<(bool, Vec<String>)> {
+    let source_scope = scope(config, source);
+    let before = crate::sources::fingerprint::source(config, source);
+    if !force {
+        if let Some(stamp) = &before {
+            if let Some(notices) = store.cached_notices(&source_scope, stamp)? {
+                return Ok((false, notices));
+            }
+        }
+    }
+    let import = read(force)?;
+    if matches!(source, Source::Djmax | Source::Sdvx)
+        && import.plays.is_empty()
+        && import.charts.is_empty()
+    {
+        return Ok((false, import.notices));
+    }
+    let stable = before.filter(|stamp| {
+        !import.incomplete
+            && crate::sources::fingerprint::source(config, source).as_ref() == Some(stamp)
+    });
+    let changed = store.merge_checked(
+        &source_scope,
+        source,
+        &import,
+        now,
+        watching_ksm,
+        stable.as_deref(),
+    )?;
+    Ok((changed, import.notices))
+}
+
+fn capture_scope(config: &Config) -> String {
+    format!(
+        "SdvxCapture:{}",
+        config.sdvx_screenshots.to_string_lossy().to_lowercase()
+    )
+}
+
+fn load_saved(store: &Store, config: &Config, data: &mut Data) -> Result<()> {
+    let capture_scope = capture_scope(config);
+    let mut all_plays = Vec::new();
+    let mut all_charts = Vec::new();
+    for source in Source::ALL {
+        let state = data.status.entry(source).or_default();
+        match store.load(&scope(config, source)) {
+            Ok((mut plays, charts)) => {
+                if source == Source::Sdvx && !config.sdvx_screenshots.as_os_str().is_empty() {
+                    match store.load(&capture_scope) {
+                        Ok((captured, _)) => combine_sdvx(&mut plays, captured),
+                        Err(e) => state.error = Some(format!("{e:#}")),
+                    }
+                }
+                state.records = plays.len();
+                state.charts = charts.len();
+                all_plays.extend(plays);
+                all_charts.extend(charts);
+            }
+            Err(error) => state.error = Some(format!("{error:#}")),
+        }
+    }
+    all_plays.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
+    let bms_activity = store.player_activity(&scope(config, Source::Beatoraja))?;
+    data.activity = Arc::new(crate::activity::ActivityIndex::build(
+        &all_plays,
+        bms_activity,
+    ));
+    data.plays = all_plays.into();
+    data.charts = all_charts.into();
+    Ok(())
+}
+
 fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) -> Result<()> {
     let dir = data_dir();
     fs::create_dir_all(&dir).with_context(|| format!("保存先: {}", dir.display()))?;
@@ -249,7 +335,9 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
     let mut stream = None::<crate::sdvx_stream::Stream>;
     let mut tracker = djmax::Tracker::default();
     let mut sdvx_tracker = sdvx_capture::Tracker::default();
-    let mut status = BTreeMap::<Source, Status>::new();
+    let mut data = Data::default();
+    let mut load_scope = true;
+    let mut force = false;
     let mut previous = BTreeSet::new();
     let mut pending_review = BTreeMap::<Source, u8>::new();
     let mut last_full_scan = None::<Instant>;
@@ -259,10 +347,17 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
     let mut overlay_error = None;
     let mut saved_config = None;
     let mut preferences_changed = false;
-    let mut activity = Arc::new(crate::activity::ActivityIndex::default());
-    let mut cached_plays = Arc::<[Play]>::default();
-    let mut cached_charts = Arc::<[Chart]>::default();
     loop {
+        if load_scope {
+            data.status.clear();
+            load_saved(&store, &config, &mut data)?;
+            load_scope = false;
+            overlay_key = None;
+            data.loading = true;
+            if output.send(data.clone()).is_err() {
+                break;
+            }
+        }
         if config.sdvx_mode == SdvxMode::Capture {
             hotkey.configure(&config.sdvx_exe, &config.sdvx_screenshots);
         } else {
@@ -283,7 +378,16 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
         let now = Utc::now().timestamp();
         let mut changed =
             next_scan || running != previous || std::mem::take(&mut preferences_changed);
-        let mut reload = next_scan;
+        let mut reload = false;
+        let checking = next_scan
+            || !pending_review.is_empty()
+            || (periodic && (!running.is_empty() || !config.sdvx_path.as_os_str().is_empty()));
+        if checking && !data.loading {
+            data.loading = true;
+            if output.send(data.clone()).is_err() {
+                break;
+            }
+        }
         for source in Source::ALL {
             if source != Source::Djmax
                 && !next_scan
@@ -294,18 +398,27 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             {
                 continue;
             }
-            let source_scope = scope(&config, source);
-            let result = read_source(&config, source, &mut tracker, running.contains(&source))
-                .and_then(|import| {
-                    if matches!(source, Source::Djmax | Source::Sdvx)
-                        && import.plays.is_empty()
-                        && import.charts.is_empty()
-                    {
-                        return Ok(import.notices);
-                    }
-                    reload |= store.merge(&source_scope, source, &import, now, watching_ksm)?;
-                    Ok(import.notices)
-                });
+            let result = import_source(
+                &mut store,
+                &config,
+                source,
+                now,
+                watching_ksm,
+                force,
+                |force| {
+                    read_source(
+                        &config,
+                        source,
+                        &mut tracker,
+                        running.contains(&source),
+                        force,
+                    )
+                },
+            )
+            .map(|(updated, notices)| {
+                reload |= updated;
+                notices
+            });
             if let Some(remaining) = pending_review.get_mut(&source) {
                 *remaining -= 1;
                 if result.is_ok() || *remaining == 0 {
@@ -313,7 +426,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                     review = true;
                 }
             }
-            let state = status.entry(source).or_default();
+            let state = data.status.entry(source).or_default();
             match result {
                 Ok(notices) => {
                     changed |= state.error.is_some();
@@ -330,10 +443,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                 }
             }
         }
-        let capture_scope = format!(
-            "SdvxCapture:{}",
-            config.sdvx_screenshots.to_string_lossy().to_lowercase()
-        );
+        let capture_scope = capture_scope(&config);
         if config.sdvx_mode == SdvxMode::Capture && !config.sdvx_screenshots.as_os_str().is_empty()
         {
             let capture = sdvx_tracker.scan(
@@ -347,7 +457,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                 }
                 Ok(import.notices)
             });
-            let state = status.entry(Source::Sdvx).or_default();
+            let state = data.status.entry(Source::Sdvx).or_default();
             match result {
                 Ok(notices) => {
                     for notice in notices {
@@ -364,46 +474,18 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             }
         }
         if let Some(error) = hotkey.error() {
-            status.entry(Source::Sdvx).or_default().error = Some(error);
+            data.status.entry(Source::Sdvx).or_default().error = Some(error);
             changed = true;
         }
         if reload {
-            let mut all_plays = Vec::new();
-            let mut all_charts = Vec::new();
-            for source in Source::ALL {
-                let state = status.entry(source).or_default();
-                match store.load(&scope(&config, source)) {
-                    Ok((mut plays, charts)) => {
-                        if source == Source::Sdvx && !config.sdvx_screenshots.as_os_str().is_empty()
-                        {
-                            match store.load(&capture_scope) {
-                                Ok((captured, _)) => combine_sdvx(&mut plays, captured),
-                                Err(e) => state.error = Some(format!("{e:#}")),
-                            }
-                        }
-                        state.records = plays.len();
-                        state.charts = charts.len();
-                        all_plays.extend(plays);
-                        all_charts.extend(charts);
-                    }
-                    Err(error) => state.error = Some(format!("{error:#}")),
-                }
-            }
-            all_plays.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
-            let bms_activity = store.player_activity(&scope(&config, Source::Beatoraja))?;
-            activity = Arc::new(crate::activity::ActivityIndex::build(
-                &all_plays,
-                bms_activity,
-            ));
-            cached_plays = all_plays.into();
-            cached_charts = all_charts.into();
+            load_saved(&store, &config, &mut data)?;
         }
         if config.sdvx_mode == SdvxMode::Capture {
             stream.get_or_insert_with(Default::default).update(
                 sdvx_tracker.stage.as_deref(),
                 sdvx_tracker.now_playing.as_deref(),
                 sdvx_tracker.last_result.take().as_ref(),
-                &cached_plays,
+                &data.plays,
                 &config.sdvx_screenshots,
                 config.light_theme,
             );
@@ -415,33 +497,39 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             let result = if config.generic_overlay.is_empty() {
                 crate::game_overlay::clear_overlay(&dir)
             } else {
-                crate::game_overlay::write_overlay(&dir, &config.generic_overlay, &cached_plays)
+                crate::game_overlay::write_overlay(&dir, &config.generic_overlay, &data.plays)
             };
             let error = result.err().map(|err| format!("OBS HTML: {err:#}"));
             changed |= error != overlay_error;
             overlay_error = error;
             overlay_key = overlay_error.is_none().then_some(key);
         }
-        if changed || reload || review {
-            let data = Data {
-                activity: Arc::clone(&activity),
-                plays: cached_plays.clone(),
-                charts: cached_charts.clone(),
-                status: status.clone(),
-                running: running.clone(),
+        if changed || reload || review || data.loading {
+            data.loading = false;
+            data.running = running.clone();
+            data.error = config_error.clone().or_else(|| overlay_error.clone());
+            let message = Data {
                 review,
-                error: config_error.clone().or_else(|| overlay_error.clone()),
                 saved_config: saved_config.take(),
+                ..data.clone()
             };
-            if output.send(data).is_err() {
+            if output.send(message).is_err() {
                 break;
             }
         }
         previous = running;
         next_scan = false;
+        force = false;
         match commands.recv_timeout(Duration::from_secs(2)) {
-            Ok(Command::Refresh) => next_scan = true,
+            Ok(Command::Refresh) => {
+                next_scan = true;
+                force = true;
+            }
             Ok(Command::ImportSdvx(path)) => {
+                data.loading = true;
+                if output.send(data.clone()).is_err() {
+                    break;
+                }
                 let mut updated = config.clone();
                 updated.sdvx_path = path;
                 let result = (|| {
@@ -461,6 +549,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                 })();
                 match result {
                     Ok(()) => {
+                        load_scope = true;
                         config = updated.clone();
                         saved_config = Some(updated);
                         config_error = None;
@@ -475,6 +564,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                         config_error = None;
                         saved_config = Some((*new_config).clone());
                         config = *new_config;
+                        load_scope = true;
                         tracker = djmax::Tracker::default();
                         sdvx_tracker = sdvx_capture::Tracker::default();
                         pending_review.clear();
@@ -517,7 +607,7 @@ pub fn check_imports() -> Result<()> {
     let mut tracker = djmax::Tracker::default();
     let mut failures = 0;
     for source in Source::ALL {
-        match read_source(&config, source, &mut tracker, false) {
+        match read_source(&config, source, &mut tracker, false, true) {
             Ok(import) => {
                 let attempts = import
                     .plays
@@ -581,6 +671,68 @@ pub fn check_imports() -> Result<()> {
 #[cfg(test)]
 mod mode_tests {
     use super::*;
+
+    #[test]
+    fn restart_reuses_committed_scores_and_rechecks_modified_inputs() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("rhythstats-startup-test-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let config = Config {
+            osu: dir.clone(),
+            ..Config::default()
+        };
+        let scores = dir.join("scores.db");
+        fs::write(&scores, "score")?;
+        let db = dir.join("records.sqlite3");
+        let source = Source::Osu;
+        let initial = Import {
+            notices: vec!["notice".into()],
+            plays: vec![serde_json::from_value(serde_json::json!({
+                "source":"Osu","id":"test","chart":"abc","title":"Song","artist":"",
+                "mode":"Mania","level":"Hard","variant":"","at":1,"kind":"Attempt"
+            }))?],
+            ..Import::default()
+        };
+        {
+            let mut store = Store::open(&db)?;
+            assert!(
+                import_source(&mut store, &config, source, 1, false, false, |_| Ok(
+                    initial
+                ))?
+                .0
+            );
+        }
+        let mut store = Store::open(&db)?;
+        let mut data = Data::default();
+        load_saved(&store, &config, &mut data)?;
+        assert_eq!(data.plays.len(), 1);
+        let cached = import_source(&mut store, &config, source, 2, false, false, |_| {
+            panic!("unexpected rescan")
+        })?;
+        assert_eq!(cached, (false, vec!["notice".into()]));
+        import_source(&mut store, &config, source, 3, false, true, |force| {
+            assert!(force);
+            fs::write(&scores, "changed during import")?;
+            Ok(Import::default())
+        })?;
+        import_source(&mut store, &config, source, 4, false, false, |_| {
+            Ok(Import::default())
+        })?;
+        fs::write(&scores, "changed afterwards")?;
+        assert!(import_source(
+            &mut store,
+            &config,
+            source,
+            5,
+            false,
+            false,
+            |_| anyhow::bail!("retry")
+        )
+        .is_err());
+        drop(store);
+        fs::remove_dir_all(dir)?;
+        Ok(())
+    }
 
     #[test]
     fn overlay_config_accepts_legacy_and_multiple_games() {
