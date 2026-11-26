@@ -209,8 +209,14 @@ pub(super) fn detect(mut config: Config) -> Config {
         }
     }
     #[cfg(windows)]
-    roots.extend([PathBuf::from(r"C:\Games"), PathBuf::from(r"D:\Games")]);
+    roots.extend([r"C:\Games", r"D:\Games", r"D:\Downloads", r"D:\Download"].map(PathBuf::from));
     detect_directories(&mut config, &roots);
+    if config.sdvx_mode == crate::model::SdvxMode::Capture
+        && !config.sdvx_exe.as_os_str().is_empty()
+        && config.sdvx_screenshots.as_os_str().is_empty()
+    {
+        config.sdvx_screenshots = crate::worker::data_dir().join("sdvx-screenshots");
+    }
     config
 }
 
@@ -226,6 +232,19 @@ fn detect_directories(config: &mut Config, roots: &[PathBuf]) {
         }
     }
     for root in candidates {
+        if config.bmz.as_os_str().is_empty()
+            && root.join("library.db").is_file()
+            && root.join("bmz-player.exe").is_file()
+        {
+            config.bmz_profile = profile(&root, "profiles", "default", "score.db");
+            config.bmz = root.clone();
+        }
+        if config.osu.as_os_str().is_empty()
+            && root.join("scores.db").is_file()
+            && root.join("osu!.db").is_file()
+        {
+            config.osu = root.clone();
+        }
         if config.ksm.as_os_str().is_empty()
             && [
                 "kshootmania.exe",
