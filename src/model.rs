@@ -127,6 +127,10 @@ pub struct Play {
     pub misses: Option<i64>,
     #[serde(default)]
     pub total_notes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_presses: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_seconds: Option<u64>,
     #[serde(default)]
     pub bmz_rule: Option<BmzRule>,
     #[serde(default)]
@@ -190,6 +194,7 @@ pub struct Chart {
 
 #[derive(Default)]
 pub struct Import {
+    pub player_activity: Option<crate::activity::GameActivity>,
     pub plays: Vec<Play>,
     pub charts: Vec<Chart>,
     pub notices: Vec<String>,
@@ -207,6 +212,8 @@ pub enum SdvxMode {
 pub struct Config {
     pub language: Language,
     pub light_theme: bool,
+    pub raw_counts: bool,
+    pub input_overlay_enabled: bool,
     pub bmz: PathBuf,
     pub bmz_profile: String,
     pub beatoraja: PathBuf,
@@ -276,6 +283,8 @@ impl Default for Config {
         Self {
             language: Language::default(),
             light_theme: false,
+            raw_counts: false,
+            input_overlay_enabled: false,
             bmz: r"D:\Games\bms\BMZ Player".into(),
             bmz_profile: "default".into(),
             beatoraja: r"D:\Games\bms\beatoraja0.8.8-jre-win64 - コピー".into(),
@@ -487,6 +496,8 @@ mod tests {
             variant: String::new(),
             options: String::new(),
             misses: Some(misses),
+            estimated_presses: None,
+            estimated_seconds: None,
             total_notes: None,
             bmz_rule: None,
             bmz_input: None,
@@ -548,6 +559,8 @@ mod tests {
             variant: variant.into(),
             options: String::new(),
             misses: None,
+            estimated_presses: None,
+            estimated_seconds: None,
             total_notes: None,
             bmz_rule: None,
             bmz_input: None,

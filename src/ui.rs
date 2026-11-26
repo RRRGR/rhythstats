@@ -2321,6 +2321,8 @@ mod history_level_tests {
             variant: String::new(),
             options: String::new(),
             misses: None,
+            estimated_presses: None,
+            estimated_seconds: None,
             total_notes: None,
             bmz_rule: None,
             bmz_input: None,

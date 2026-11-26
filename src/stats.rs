@@ -280,6 +280,8 @@ mod tests {
             variant: String::new(),
             options: String::new(),
             misses: Some(if rank == 2 { 0 } else { 12 }),
+            estimated_presses: None,
+            estimated_seconds: None,
             total_notes: (id == "b").then_some(400),
             bmz_rule: (source == Source::Bmz).then_some(BmzRule::Beatoraja),
             bmz_input: (id == "a" && source == Source::Bmz).then_some(BmzInput::Keyboard),

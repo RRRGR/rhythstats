@@ -26,6 +26,7 @@ pub enum Command {
 
 #[derive(Default)]
 pub struct Data {
+    pub activity: Arc<crate::activity::ActivityIndex>,
     pub plays: Arc<[Play]>,
     pub charts: Arc<[Chart]>,
     pub status: BTreeMap<Source, Status>,
@@ -77,6 +78,8 @@ fn parse_config(bytes: &[u8]) -> Option<Config> {
 }
 
 fn with_preferences(mut config: Config, preferences: &Config) -> Config {
+    config.raw_counts = preferences.raw_counts;
+    config.input_overlay_enabled = preferences.input_overlay_enabled;
     config.stats_game = preferences.stats_game;
     config.stats_table.clone_from(&preferences.stats_table);
     config.stats_mode.clone_from(&preferences.stats_mode);
@@ -255,6 +258,8 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
     let mut overlay_key = None;
     let mut overlay_error = None;
     let mut saved_config = None;
+    let mut preferences_changed = false;
+    let mut activity = Arc::new(crate::activity::ActivityIndex::default());
     let mut cached_plays = Arc::<[Play]>::default();
     let mut cached_charts = Arc::<[Chart]>::default();
     loop {
@@ -276,7 +281,8 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             last_full_scan = Some(Instant::now());
         }
         let now = Utc::now().timestamp();
-        let mut changed = next_scan || running != previous;
+        let mut changed =
+            next_scan || running != previous || std::mem::take(&mut preferences_changed);
         let mut reload = next_scan;
         for source in Source::ALL {
             if source != Source::Djmax
@@ -384,6 +390,11 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                 }
             }
             all_plays.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
+            let bms_activity = store.player_activity(&scope(&config, Source::Beatoraja))?;
+            activity = Arc::new(crate::activity::ActivityIndex::build(
+                &all_plays,
+                bms_activity,
+            ));
             cached_plays = all_plays.into();
             cached_charts = all_charts.into();
         }
@@ -413,6 +424,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
         }
         if changed || reload || review {
             let data = Data {
+                activity: Arc::clone(&activity),
                 plays: cached_plays.clone(),
                 charts: cached_charts.clone(),
                 status: status.clone(),
@@ -477,6 +489,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                 next_scan = true;
             }
             Ok(Command::SavePreferences(new_config)) => {
+                preferences_changed = true;
                 let updated = with_preferences(config.clone(), &new_config);
                 match save_config(&updated) {
                     Ok(()) => {

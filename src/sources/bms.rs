@@ -10,6 +10,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "bms_activity.rs"]
+mod activity;
+
 #[derive(Clone, Default)]
 struct Meta {
     title: String,
@@ -17,6 +20,7 @@ struct Meta {
     mode: String,
     level: String,
     notes: i64,
+    length_ms: Option<i64>,
 }
 fn lamp(n: i64) -> Option<Lamp> {
     let name = match n {
@@ -107,6 +111,8 @@ fn make_play(meta: &HashMap<String, Meta>, record: RecordedScore) -> Play {
         lamp,
         kind,
         misses,
+        estimated_presses: None,
+        estimated_seconds: None,
         total_notes: (max >= 2).then_some(max / 2),
         options,
         bmz_rule,
@@ -211,8 +217,10 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
     let mut meta = HashMap::new();
     let mut hashes = HashMap::new();
     let mut library_seen = HashSet::new();
-    let mut q =
-        db.prepare("SELECT sha256,md5,title,artist,mode,play_level,total_notes FROM charts")?;
+    let length_ms = column(&db, "charts", "length_ms")?;
+    let mut q = db.prepare(&format!(
+        "SELECT sha256,md5,title,artist,mode,play_level,total_notes,{length_ms} FROM charts"
+    ))?;
     for row in q.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -223,6 +231,7 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
                 mode: r.get(4)?,
                 level: r.get(5)?,
                 notes: r.get(6)?,
+                length_ms: r.get(7)?,
             },
         ))
     })? {
@@ -298,7 +307,23 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
     .map(|c| column(&scores, "score_history", c))
     .into_iter()
     .collect::<Result<Vec<_>>>()?;
-    let sql = format!("SELECT id,chart_sha256,ln_policy,rule_mode,played_at,ex_score,total_notes,clear_type,source_kind,autoplay,double_option,{} FROM score_history", cols.iter().enumerate().map(|(i,c)| if i >= 2 {format!("CAST({c} AS TEXT)")} else {c.clone()}).collect::<Vec<_>>().join(","));
+    let replay_path = column(&scores, "score_history", "replay_path")?;
+    let judgments = [
+        "fast_pgreat",
+        "slow_pgreat",
+        "fast_great",
+        "slow_great",
+        "fast_good",
+        "slow_good",
+        "fast_bad",
+        "slow_bad",
+        "fast_empty_poor",
+        "slow_empty_poor",
+    ]
+    .map(|c| column(&scores, "score_history", c))
+    .into_iter()
+    .collect::<Result<Vec<_>>>()?;
+    let sql = format!("SELECT id,chart_sha256,ln_policy,rule_mode,played_at,ex_score,total_notes,clear_type,source_kind,autoplay,double_option,{}, {replay_path}, {} FROM score_history", cols.iter().enumerate().map(|(i,c)| if i >= 2 {format!("CAST({c} AS TEXT)")} else {c.clone()}).collect::<Vec<_>>().join(","), judgments.join(","));
     let mut q = scores.prepare(&sql)?;
     for row in q.query_map([], |r| {
         Ok((
@@ -321,6 +346,10 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
             r.get::<_, Option<String>>(16)?,
             r.get::<_, Option<String>>(17)?,
             r.get::<_, Option<String>>(18)?,
+            r.get::<_, Option<String>>(19)?,
+            (20..30)
+                .map(|i| r.get::<_, Option<i64>>(i))
+                .collect::<rusqlite::Result<Vec<_>>>()?,
         ))
     })? {
         let (
@@ -343,6 +372,8 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
             gauge,
             assist,
             applied_double,
+            replay_path,
+            judgments,
         ) = row?;
         if autoplay != 0 {
             continue;
@@ -352,7 +383,7 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
         } else {
             Kind::Snapshot
         };
-        out.plays.push(make_play(
+        let mut play = make_play(
             &meta,
             RecordedScore {
                 source: Source::Bmz,
@@ -385,7 +416,31 @@ pub fn bmz(root: &Path, profile: &str) -> Result<Import> {
                 // BMZ also records the input category assigned to migrated history.
                 bmz_input: device.as_deref().and_then(input),
             },
-        ));
+        );
+        if kind == Kind::Attempt {
+            let estimate = replay_path
+                .as_deref()
+                .and_then(|name| activity::replay(&root.join("profiles").join(profile), name));
+            play.estimated_presses = estimate.and_then(|e| e.presses).or_else(|| {
+                judgments.iter().any(Option::is_some).then(|| {
+                    judgments
+                        .iter()
+                        .flatten()
+                        .filter(|v| **v >= 0)
+                        .fold(0u64, |sum, v| sum.saturating_add(*v as u64))
+                })
+            });
+            play.estimated_seconds = estimate.and_then(|e| e.seconds).or_else(|| {
+                play.lamp
+                    .as_ref()
+                    .filter(|l| l.rank >= 2)
+                    .and_then(|_| meta.get(&play.chart))
+                    .and_then(|m| m.length_ms)
+                    .filter(|n| *n > 0)
+                    .map(|n| n as u64 / 1000)
+            });
+        }
+        out.plays.push(play);
     }
     let minbp = column(&scores, "score_best", "bp")?;
     let mut q=scores.prepare(&format!("SELECT chart_sha256,ln_policy,double_option,rule_mode,played_at,ex_score,clear_type,{minbp} FROM score_best"))?;
@@ -456,6 +511,7 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
             mode: format!("{mode}K"),
             level: level.to_string(),
             notes,
+            length_ms: None,
         };
         hashes.insert(md5.to_ascii_lowercase(), sha.clone());
         if let std::collections::hash_map::Entry::Vacant(slot) = meta.entry(sha) {
@@ -528,6 +584,7 @@ pub fn beatoraja(root: &Path, profile: &str) -> Result<Import> {
     };
     let dir = root.join("player").join(profile);
     let db = open_sqlite(&dir.join("score.db"))?;
+    out.player_activity = activity::player(&db);
     let minbp = column(&db, "score", "minbp")?;
     let mut q = db.prepare(&format!(
         "SELECT sha256,mode,clear,epg,lpg,egr,lgr,notes,date,{minbp} FROM score"

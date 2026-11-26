@@ -1,6 +1,86 @@
 use crate::model::{Import, Kind, Play, Source};
 use anyhow::{bail, Context, Result};
-use std::{collections::HashMap, fs, path::Path};
+use std::{collections::HashMap, fs, io::Cursor, path::Path};
+
+fn decode_replay(data: &[u8], mode: u8, mods: i32) -> Option<(u64, u64)> {
+    let mut r = Reader(&data);
+    if r.byte().ok()? != mode {
+        return None;
+    }
+    r.int().ok()?;
+    r.string().ok()?;
+    r.string().ok()?;
+    r.string().ok()?;
+    r.bytes(2 * 6 + 4 + 2 + 1).ok()?;
+    if r.int().ok()? != mods {
+        return None;
+    }
+    r.string().ok()?;
+    r.long().ok()?;
+    let size = usize::try_from(r.int().ok()?).ok()?;
+    let compressed = r.bytes(size).ok()?;
+    let mut decoded = Vec::new();
+    struct Limited(Vec<u8>);
+    impl std::io::Write for Limited {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            if self.0.len().saturating_add(data.len()) > 32 * 1024 * 1024 {
+                return Err(std::io::Error::other("replay too large"));
+            }
+            self.0.extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut limited = Limited(decoded);
+    lzma_rs::lzma_decompress(&mut Cursor::new(compressed), &mut limited).ok()?;
+    decoded = limited.0;
+    let mut presses = 0u64;
+    let mut previous = 0u32;
+    let mut time = 0i64;
+    let mut first = None;
+    let mut last = 0;
+    for frame in std::str::from_utf8(&decoded)
+        .ok()?
+        .split(',')
+        .filter(|f| !f.is_empty())
+    {
+        let mut parts = frame.split('|');
+        let delta: i64 = parts.next()?.parse().ok()?;
+        if delta < 0 {
+            continue;
+        }
+        let x = parts.next()?;
+        parts.next()?;
+        let mut keys: u32 = parts.next()?.parse().ok()?;
+        if mode == 3 {
+            let columns: f64 = x.parse().ok()?;
+            if !columns.is_finite() || !(0.0..=u32::MAX as f64).contains(&columns) {
+                return None;
+            }
+            keys = columns as u32;
+        }
+        if mode == 0 {
+            keys = u32::from(keys & 5 != 0) | (u32::from(keys & 10 != 0) << 1);
+        }
+        time = time.checked_add(delta)?;
+        first.get_or_insert(time);
+        last = time;
+        presses += u64::from((keys & !previous).count_ones());
+        previous = keys;
+    }
+    let elapsed = last.checked_sub(first?)? as f64 / 1000.0;
+    let speed = if mods & (1 << 6) != 0 {
+        1.5
+    } else if mods & (1 << 8) != 0 {
+        0.75
+    } else {
+        1.0
+    };
+    let stats = (presses, (elapsed / speed).round() as u64);
+    Some(stats)
+}
 
 struct Reader<'a>(&'a [u8]);
 
@@ -159,7 +239,12 @@ fn mods_text(mods: i32) -> String {
         result.join(" ")
     }
 }
-fn scores(bytes: &[u8], maps: &HashMap<&str, Beatmap<'_>>, player: &str) -> Result<Vec<Play>> {
+fn scores(
+    bytes: &[u8],
+    maps: &HashMap<&str, Beatmap<'_>>,
+    player: &str,
+    replay_dir: &Path,
+) -> Result<Vec<Play>> {
     let mut r = Reader(bytes);
     r.int()?;
     let charts = r.count()?;
@@ -204,6 +289,15 @@ fn scores(bytes: &[u8], maps: &HashMap<&str, Beatmap<'_>>, player: &str) -> Resu
                 continue;
             }
             let hash = if md5.is_empty() { chart } else { md5 };
+            let stats = ticks
+                .checked_sub(504_911_232_000_000_000)
+                .filter(|_| hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                .and_then(|filetime| {
+                    super::replay_cache::Game::Osu
+                        .get(&replay_dir.join(format!("{hash}-{filetime}.osr")), |data| {
+                            decode_replay(data, mode, mods)
+                        })
+                });
             let (earned, possible, ruleset) = match mode {
                 0 => (
                     a * 300.0 + b * 100.0 + c * 50.0,
@@ -271,6 +365,8 @@ fn scores(bytes: &[u8], maps: &HashMap<&str, Beatmap<'_>>, player: &str) -> Resu
                 options: mods_text(mods),
                 bmz_rule: None,
                 bmz_input: None,
+                estimated_presses: stats.map(|s| s.0),
+                estimated_seconds: stats.map(|s| s.1),
             });
         }
     }
@@ -301,7 +397,55 @@ pub fn read(path: &Path) -> Result<Import> {
     let score_file = root.join("scores.db");
     let contents =
         fs::read(&score_file).with_context(|| format!("読み込み: {}", score_file.display()))?;
-    import.plays = scores(&contents, &maps, player)?;
+    import.plays = scores(&contents, &maps, player, &root.join("Data").join("r"))?;
+    super::replay_cache::Game::Osu.save();
     import.notices.push("stable がローカルに保存したスコアを表示します。途中終了など、保存対象外のプレーは取得できません。".into());
     Ok(import)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn replay(mode: u8, mods: i32, frames: &str) -> Vec<u8> {
+        let mut compressed = Vec::new();
+        lzma_rs::lzma_compress(&mut Cursor::new(frames.as_bytes()), &mut compressed).unwrap();
+        let mut data = vec![mode];
+        data.extend(20200101_i32.to_le_bytes());
+        data.extend([0, 0, 0]); // chart, player, replay hash
+        data.extend([0; 19]); // hit counts, score, combo, perfect
+        data.extend(mods.to_le_bytes());
+        data.push(0); // life bar
+        data.extend(0_i64.to_le_bytes());
+        data.extend((compressed.len() as i32).to_le_bytes());
+        data.extend(compressed);
+        data
+    }
+
+    #[test]
+    fn counts_key_transitions_and_ignores_sentinel() {
+        let frames = "0|0|0|0,1000|5|0|5,500|4|0|4,500|0|0|0,1000|10|0|10,-12345|0|0|123,";
+        assert_eq!(decode_replay(&replay(0, 0, frames), 0, 0), Some((2, 3)));
+        assert_eq!(decode_replay(&replay(3, 0, frames), 3, 0), Some((4, 3)));
+        assert_eq!(decode_replay(&replay(3, 64, frames), 3, 64), Some((4, 2)));
+    }
+
+    #[test]
+    #[ignore = "requires a local osu! stable installation"]
+    fn installed_replays() {
+        let start = std::time::Instant::now();
+        let path = std::env::var_os("RHYTHSTATS_TEST_OSU").expect("set RHYTHSTATS_TEST_OSU");
+        let import = read(Path::new(&path)).unwrap();
+        let count = import
+            .plays
+            .iter()
+            .filter(|p| p.estimated_presses.is_some())
+            .count();
+        eprintln!(
+            "osu: {count}/{} replays in {:?}",
+            import.plays.len(),
+            start.elapsed()
+        );
+        assert!(count > 0);
+    }
 }

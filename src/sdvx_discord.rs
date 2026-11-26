@@ -206,6 +206,8 @@ mod tests {
             }),
             kind: Kind::Attempt,
             misses: None,
+            estimated_presses: None,
+            estimated_seconds: None,
             total_notes: None,
             bmz_rule: None,
             bmz_input: None,

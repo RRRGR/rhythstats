@@ -1,6 +1,6 @@
 use crate::model::{Chart, Import, Kind, Play, Source};
 use anyhow::Result;
-use rusqlite::{params, Connection, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
@@ -22,6 +22,7 @@ impl Store {
                 scope TEXT NOT NULL, chart_id TEXT NOT NULL, category TEXT NOT NULL,
                 data TEXT NOT NULL, PRIMARY KEY (scope, chart_id, category)
             );
+            CREATE TABLE IF NOT EXISTS player_activity (scope TEXT PRIMARY KEY, data TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS scanned (scope TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS catalog_state (scope TEXT PRIMARY KEY, signature TEXT NOT NULL);",
         )?;
@@ -33,6 +34,15 @@ impl Store {
             read_json(&self.0, "SELECT data FROM records WHERE scope = ?1", scope)?,
             read_json(&self.0, "SELECT data FROM charts WHERE scope = ?1", scope)?,
         ))
+    }
+
+    pub fn player_activity(&self, scope: &str) -> Result<Option<crate::activity::GameActivity>> {
+        Ok(read_json(
+            &self.0,
+            "SELECT data FROM player_activity WHERE scope = ?1",
+            scope,
+        )?
+        .pop())
     }
 
     pub fn merge(
@@ -51,10 +61,19 @@ impl Store {
         )?;
         let detect_updates = source == Source::Ksm && was_scanned && watching_ksm;
         let records_changed = merge_records(&tx, scope, &import.plays, time, detect_updates)?;
+        let activity_changed = if let Some(activity) = &import.player_activity {
+            tx.execute(
+                "INSERT INTO player_activity(scope,data) VALUES (?1,?2)
+                ON CONFLICT(scope) DO UPDATE SET data=excluded.data WHERE data != excluded.data",
+                params![scope, serde_json::to_string(activity)?],
+            )? > 0
+        } else {
+            false
+        };
         let charts_changed = sync_catalog(&tx, scope, source, &import.charts)?;
         tx.execute("INSERT OR IGNORE INTO scanned (scope) VALUES (?1)", [scope])?;
         tx.commit()?;
-        Ok(records_changed || charts_changed)
+        Ok(records_changed || charts_changed || activity_changed)
     }
 }
 
@@ -78,6 +97,10 @@ fn merge_records(
         "INSERT INTO records (scope, id, data) VALUES (?1, ?2, ?3)
          ON CONFLICT(scope, id) DO UPDATE SET data = excluded.data WHERE data != excluded.data AND records.id NOT GLOB 'select-best-*'",
     )?;
+    let mut earlier = tx.prepare_cached(
+        "SELECT json_extract(data, '$.estimated_presses'), json_extract(data, '$.estimated_seconds')
+         FROM records WHERE scope=?1 AND id=?2",
+    )?;
     let mut changed = false;
     for play in plays {
         if detect_updates
@@ -95,7 +118,28 @@ fn merge_records(
             changed |=
                 write.execute(params![scope, update.id, serde_json::to_string(&update)?])? > 0;
         }
-        changed |= write.execute(params![scope, play.id, serde_json::to_string(play)?])? > 0;
+        // A replay can be removed after its score has already been imported.
+        let mut record = std::borrow::Cow::Borrowed(play);
+        if play.kind == Kind::Attempt
+            && matches!(play.source, Source::Osu | Source::Rizu | Source::Bmz)
+            && (play.estimated_presses.is_none() || play.estimated_seconds.is_none())
+        {
+            if let Some((presses, seconds)) = earlier
+                .query_row(params![scope, play.id], |row| {
+                    Ok((row.get::<_, Option<u64>>(0)?, row.get::<_, Option<u64>>(1)?))
+                })
+                .optional()?
+            {
+                let updated = record.to_mut();
+                updated.estimated_presses = play.estimated_presses.or(presses);
+                updated.estimated_seconds = play.estimated_seconds.or(seconds);
+            }
+        }
+        changed |= write.execute(params![
+            scope,
+            play.id,
+            serde_json::to_string(record.as_ref())?
+        ])? > 0;
     }
     Ok(changed)
 }
@@ -166,6 +210,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn replay_metrics_survive_reimport_without_the_replay() -> Result<()> {
+        let mut store = Store::open(Path::new(":memory:"))?;
+        let play = serde_json::from_value(serde_json::json!({
+            "source": "Osu", "id": "1", "chart": "abc", "title": "Song", "artist": "",
+            "mode": "Mania", "level": "Hard", "variant": "", "at": 123, "kind": "Attempt",
+            "estimated_presses": 138, "estimated_seconds": 75
+        }))?;
+        let mut import = Import {
+            plays: vec![play],
+            ..Import::default()
+        };
+        store.merge("osu", Source::Osu, &import, 1, false)?;
+        import.plays[0].estimated_presses = None;
+        import.plays[0].estimated_seconds = None;
+        assert!(!store.merge("osu", Source::Osu, &import, 2, false)?);
+        let (plays, _) = store.load("osu")?;
+        assert_eq!(plays.len(), 1);
+        assert_eq!(plays[0].estimated_presses, Some(138));
+        assert_eq!(plays[0].estimated_seconds, Some(75));
+        Ok(())
+    }
+
+    #[test]
     fn records_ksm_improvements_after_the_initial_scan() -> Result<()> {
         let mut store = Store::open(Path::new(":memory:"))?;
         let mut import = Import {
@@ -180,6 +247,8 @@ mod tests {
                 variant: String::new(),
                 options: String::new(),
                 misses: None,
+                estimated_presses: None,
+                estimated_seconds: None,
                 total_notes: None,
                 bmz_rule: None,
                 bmz_input: None,

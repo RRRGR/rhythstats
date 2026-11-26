@@ -349,6 +349,8 @@ fn parse(data: &Value) -> Option<Play> {
         lamp,
         kind: Kind::Attempt,
         misses,
+        estimated_presses: None,
+        estimated_seconds: None,
         total_notes,
         options: String::new(),
         bmz_rule: None,

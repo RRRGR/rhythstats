@@ -254,6 +254,8 @@ fn make_play(data: &Recognition, path: &Path) -> Option<Play> {
         lamp: data.lamp.clone(),
         kind,
         misses: None,
+        estimated_presses: None,
+        estimated_seconds: None,
         total_notes: None,
         options: String::new(),
         bmz_rule: None,

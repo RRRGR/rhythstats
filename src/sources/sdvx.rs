@@ -116,6 +116,8 @@ pub fn read(root: &Path) -> Result<Import> {
             lamp: lamp(clear),
             kind,
             misses: None,
+            estimated_presses: None,
+            estimated_seconds: None,
             total_notes: None,
             bmz_rule: None,
             bmz_input: None,

@@ -1,7 +1,91 @@
 use super::open_sqlite;
 use crate::model::{Chart, Import, Kind, Lamp, Play, Source};
 use anyhow::Result;
-use std::{collections::HashMap, path::Path};
+use base64::{engine::general_purpose::STANDARD, Engine};
+use flate2::read::ZlibDecoder;
+use std::{collections::HashMap, io::Read, path::Path};
+
+// Return presses and elapsed milliseconds in chart time. Older replays store
+// NanoChart events; version 2 stores variable-length binary input frames.
+fn decode_replay(data: &[u8]) -> Option<(u64, u64)> {
+    let json: serde_json::Value = serde_json::from_slice(data).ok()?;
+    let (encoded, frames) = if let Some(value) = json.get("frames").and_then(|v| v.as_str()) {
+        (value, true)
+    } else {
+        (json.get("events")?.as_str()?, false)
+    };
+    let compressed = STANDARD.decode(encoded).ok()?;
+    let mut decoded = Vec::new();
+    ZlibDecoder::new(compressed.as_slice())
+        .take(32 * 1024 * 1024 + 1)
+        .read_to_end(&mut decoded)
+        .ok()?;
+    if decoded.len() > 32 * 1024 * 1024 {
+        return None;
+    }
+    let mut presses = 0u64;
+    let mut first = f64::INFINITY;
+    let mut last = f64::NEG_INFINITY;
+    let mut record = |time: f64, press: bool| {
+        if time.is_finite() {
+            first = first.min(time);
+            last = last.max(time);
+            presses += u64::from(press);
+        }
+    };
+    if frames {
+        let count = u32::from_le_bytes(decoded.get(..4)?.try_into().ok()?) as usize;
+        let mut pos = 4;
+        for _ in 0..count {
+            let entry = decoded.get(pos..pos + 11)?;
+            let time = f64::from_le_bytes(entry[..8].try_into().ok()?);
+            let column = entry[10] & 0x7f;
+            if column != 0 {
+                record(time, entry[9] == 2);
+            }
+            pos += 11 + if entry[10] & 0x80 != 0 { 16 } else { 0 };
+            if pos > decoded.len() {
+                return None;
+            }
+        }
+    } else {
+        let version = *decoded.first()?;
+        if !matches!(version, 1 | 2) || decoded.len() < 18 {
+            return None;
+        }
+        let mut pos = 18;
+        let mut offset = 0i64;
+        let mut fraction = 0u16;
+        while pos < decoded.len() {
+            let byte = decoded[pos];
+            pos += 1;
+            let input = byte >> 4;
+            if input == 14 {
+                let delta = i64::from(byte & 15);
+                offset += if version == 2 && delta > 7 {
+                    delta - 16
+                } else {
+                    delta
+                };
+                continue;
+            }
+            if input == 15 {
+                decoded.get(pos)?;
+                pos += 1;
+            } else if byte & 4 == 0 {
+                fraction = (u16::from(byte & 3) << 8) | u16::from(*decoded.get(pos)?);
+                pos += 1;
+            }
+            if input != 0 {
+                record(offset as f64 + f64::from(fraction) / 1024.0, byte & 8 != 0);
+            }
+        }
+    }
+    if !first.is_finite() || !last.is_finite() {
+        return None;
+    }
+    Some((presses, ((last - first).max(0.0) * 1000.0).round() as u64))
+}
 
 #[derive(Clone, Default)]
 struct Meta {
@@ -253,7 +337,17 @@ pub fn read(root: &Path) -> Result<Import> {
             }
         }
     }
-    let mut q = db.prepare("SELECT id,hash,`index`,created_at,accuracy,pass,compute_state,user_id,rate,mode,modifiers,nearest,tap_only,timings,subtimings,healths,custom,`const`,rate_type FROM chartplays")?;
+    let has_replay_hash: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('chartplays') WHERE name='replay_hash')",
+        [],
+        |row| row.get(0),
+    )?;
+    let replay_column = if has_replay_hash {
+        "replay_hash"
+    } else {
+        "NULL"
+    };
+    let mut q = db.prepare(&format!("SELECT id,hash,`index`,created_at,accuracy,pass,compute_state,user_id,rate,mode,modifiers,nearest,tap_only,timings,subtimings,healths,custom,`const`,rate_type,{replay_column} FROM chartplays"))?;
     for row in q.query_map([], |r| {
         Ok((
             r.get::<_, i64>(0)?,
@@ -275,6 +369,7 @@ pub fn read(root: &Path) -> Result<Import> {
             r.get::<_, i64>(16)?,
             r.get::<_, i64>(17)?,
             r.get::<_, i64>(18)?,
+            r.get::<_, Option<String>>(19)?,
         ))
     })? {
         let (
@@ -297,11 +392,23 @@ pub fn read(root: &Path) -> Result<Import> {
             custom,
             constant,
             rate_type,
+            replay_hash,
         ) = row?;
         let chart = chart_id(&hash, index);
         let m = metadata.get(&chart).cloned().unwrap_or_default();
         // Computation state 0 is new and 2 is invalid; neither has a reliable result.
         let valid = state == 1;
+        let stats = replay_hash
+            .as_deref()
+            .filter(|hash| hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|hash| {
+                super::replay_cache::Game::Rizu
+                    .get(&path.parent()?.join("replays").join(hash), decode_replay)
+                    .filter(|_| rate > 0)
+                    .map(|(presses, millis)| {
+                        (presses, (millis as f64 / rate as f64).round() as u64)
+                    })
+            });
         out.plays.push(Play {
             source: Source::Rizu, id: format!("play:{id}"), chart,
             title: m.title, artist: m.artist, mode: m.mode, level: m.level,
@@ -314,8 +421,10 @@ pub fn read(root: &Path) -> Result<Import> {
             total_notes: None,
             options: options_label(rate, &modifiers, nearest, tap, constant),
             bmz_rule: None, bmz_input: None,
+            estimated_presses: stats.map(|s| s.0), estimated_seconds: stats.map(|s| s.1),
         });
     }
+    super::replay_cache::Game::Rizu.save();
     out.notices.push(
         "Rizu のプレー履歴を読み込みます。精度は Rizu の normal score を百分率に換算した値です。"
             .into(),
@@ -325,7 +434,60 @@ pub fn read(root: &Path) -> Result<Import> {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalized_accuracy, options_label, table_tags};
+    use super::{decode_replay, normalized_accuracy, options_label, table_tags};
+
+    #[test]
+    #[ignore = "requires a local Rizu installation"]
+    fn installed_replays() {
+        let start = std::time::Instant::now();
+        let path = std::env::var_os("RHYTHSTATS_TEST_RIZU").expect("set RHYTHSTATS_TEST_RIZU");
+        let import = super::read(std::path::Path::new(&path)).unwrap();
+        let count = import
+            .plays
+            .iter()
+            .filter(|p| p.estimated_presses.is_some())
+            .count();
+        eprintln!(
+            "Rizu: {count}/{} replays in {:?}",
+            import.plays.len(),
+            start.elapsed()
+        );
+        assert!(count > 0);
+    }
+
+    #[test]
+    fn decodes_legacy_replay_events() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+        let mut events = vec![2];
+        events.extend([0; 17]);
+        // Press at 0, release at 1, then another press at 1.5.
+        events.extend([0x18, 0, 0xe1, 0x10, 0, 0x1a, 0]);
+        let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
+        z.write_all(&events).unwrap();
+        let json = serde_json::json!({"events": STANDARD.encode(z.finish().unwrap())});
+        assert_eq!(decode_replay(json.to_string().as_bytes()), Some((2, 1500)));
+    }
+
+    #[test]
+    fn decodes_binary_replay_frames() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use flate2::{write::ZlibEncoder, Compression};
+        use std::io::Write;
+        let mut events = 3_u32.to_le_bytes().to_vec();
+        for (time, value, column) in [(1.0_f64, 2, 1), (2.0, 1, 0x81), (3.0, 2, 2)] {
+            events.extend(time.to_le_bytes());
+            events.extend([1, value, column]);
+            if column & 0x80 != 0 {
+                events.extend([0; 16]);
+            }
+        }
+        let mut z = ZlibEncoder::new(Vec::new(), Compression::default());
+        z.write_all(&events).unwrap();
+        let json = serde_json::json!({"frames": STANDARD.encode(z.finish().unwrap())});
+        assert_eq!(decode_replay(json.to_string().as_bytes()), Some((2, 2000)));
+    }
 
     #[test]
     fn names_recorded_modifiers_and_table_tags() {

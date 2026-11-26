@@ -2,6 +2,7 @@ pub mod bms;
 pub mod djmax;
 pub mod ksm;
 pub mod osu;
+mod replay_cache;
 pub mod rizu;
 pub mod sdvx;
 pub mod sdvx_capture;
