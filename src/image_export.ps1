@@ -42,7 +42,13 @@ function Draw([string]$text, $font, $brush, [float]$x, [float]$y, [float]$w, [fl
     $g.DrawString($text, $font, $brush, (New-Object System.Drawing.RectangleF($x, $y, $w, $h)), $fmt)
 }
 Draw $data.title $bold $foreground 24 18 1150 40
-Draw $data.subtitle $small $muted 24 61 1150 24
+$subtitleLines = @($data.subtitle -split "`n", 2)
+if ($subtitleLines.Count -gt 1) {
+    Draw $subtitleLines[0] $small $muted 24 53 1150 21
+    Draw $subtitleLines[1] $small $muted 24 73 1150 21
+} else {
+    Draw $data.subtitle $small $muted 24 61 1150 24
+}
 $g.FillRectangle($panel, 16, 96, 1168, $height - 112)
 if ($null -ne $data.stats_rows) {
     $x = @(24, 465, 635, 815)

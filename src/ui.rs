@@ -1,3 +1,4 @@
+mod input_activity;
 use crate::{
     i18n::Language,
     image_export::{self, ImageData, ImageRow, StatsImageRow},
@@ -89,6 +90,10 @@ pub fn run() {
 }
 
 struct Dashboard {
+    live_input: crate::live_input::LiveInput,
+    input_overlay: Option<crate::input_overlay::InputOverlay>,
+    binding_group: usize,
+    last_input_display: Option<(u64, Option<String>, Option<String>, NaiveDate)>,
     tab: Tab,
     date: NaiveDate,
     filter: Filter,
@@ -131,6 +136,15 @@ impl Dashboard {
             rule: config.stats_bmz_rule,
             input: config.stats_bmz_input,
         };
+        let live_input = crate::live_input::LiveInput::start();
+        let (input_overlay, overlay_error) = if config.input_overlay_enabled {
+            match crate::input_overlay::InputOverlay::start(live_input.clone()) {
+                Ok(overlay) => (Some(overlay), None),
+                Err(e) => (None, Some(format!("OBS: {e}"))),
+            }
+        } else {
+            (None, None)
+        };
         let (commands, updates) = worker::start(config.clone());
         let (image_sender, image_results) = std::sync::mpsc::channel();
         cx.spawn_in(window, async move |this, cx| loop {
@@ -146,6 +160,10 @@ impl Dashboard {
         })
         .detach();
         Self {
+            live_input,
+            input_overlay,
+            binding_group: 0,
+            last_input_display: None,
             tab: Tab::Review,
             date: today(),
             filter: Filter::All,
@@ -168,7 +186,7 @@ impl Dashboard {
             updates,
             data: Data::default(),
             loading: true,
-            ui_error: None,
+            ui_error: overlay_error,
             auto_start: None,
             image_results,
             image_sender,
@@ -236,6 +254,18 @@ impl Dashboard {
             self.filter = Filter::All;
             self.page = 0;
             window.activate_window();
+        }
+        self.publish_input_totals();
+        if self.tab == Tab::Settings || (self.tab == Tab::Review && self.config.raw_counts) {
+            let snapshot = self.live_input.snapshot();
+            let display = (
+                snapshot.counts_total.values().sum(),
+                snapshot.learning,
+                snapshot.error,
+                today(),
+            );
+            received |= self.last_input_display.as_ref() != Some(&display);
+            self.last_input_display = Some(display);
         }
         if received {
             cx.notify();
@@ -415,6 +445,8 @@ impl Dashboard {
 
     fn persist_preferences(&mut self) {
         let mut persisted = self.saved.clone();
+        persisted.raw_counts = self.config.raw_counts;
+        persisted.input_overlay_enabled = self.config.input_overlay_enabled;
         persisted.stats_game = self.config.stats_game;
         persisted.stats_table.clone_from(&self.config.stats_table);
         persisted.stats_mode.clone_from(&self.config.stats_mode);
@@ -570,6 +602,7 @@ impl Dashboard {
                 body.child(muted(status))
             })
             .child(self.filters(false, cx))
+            .child(self.activity_summary(cx))
             .child(
                 row().flex_wrap().gap_3().children(
                     [
@@ -845,13 +878,14 @@ impl Dashboard {
                 self.date.format("%Y/%m/%d")
             ),
             subtitle: format!(
-                "{}  ·  {}",
+                "{}  ·  {}\n{}",
                 lang.text(self.filter.label()),
                 lang.text(if self.review_updates {
                     "更新別"
                 } else {
                     "プレー順"
-                })
+                }),
+                self.activity_line()
             ),
             headers: vec![
                 "",
@@ -1902,6 +1936,7 @@ impl Dashboard {
                         ),
                 ),
         );
+        body = body.child(self.input_settings(cx));
         if self.config != self.saved {
             body = body.child(row().child(
                 button("save", 0, self.t("設定を保存して再読み込み"), true).on_click(cx.listener(
