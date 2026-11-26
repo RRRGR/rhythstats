@@ -37,7 +37,7 @@ ZIP を書き込み可能なフォルダーに展開し、`rhythstats.exe` を�
 | osu! stable | ローカルに保存されたプレーを履歴と振り返りに表示します。設定ではインストール先とその配下の Screenshots フォルダーのどちらも指定できます。 |
 | DJMAX RESPECT V | プレーフォルダーに対応するフォアグラウンドの結果画面と、設定した Steam スクリーンショットを Windows 標準 OCR で読み取ります。キー数と難易度を読み取れた結果を集計します。 |
 | コナステ版 SOUND VOLTEX | ゲーム画面・保存画像からの記録、sdvx_helper v2 の履歴、自己ベスト、VOLFORCE。 |
-| Rizu | `userdata\data.db` の保存済みプレーを振り返りと履歴に表示します。ゲームの normal score は百分率で表示します。 |
+| Rizu | `userdata\data.db` の保存済みプレーを振り返りと履歴に表示します。ゲームの normal score は百分率で表示します。AutoMap（am）・AutoMap KRR（amk）を使ったプレーでは変換後のキー数を表示します。 |
 
 ### 打鍵数・演奏時間
 

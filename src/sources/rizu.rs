@@ -207,6 +207,40 @@ fn modifier_label(entry: &str) -> Option<String> {
     })
 }
 
+fn play_mode(chart_mode: &str, modifiers: &str) -> String {
+    let mut converted_keys = None;
+    let mut remove_scratch = false;
+    for entry in table_fields(modifiers).into_iter().flatten() {
+        let Some(fields) = table_fields(entry) else {
+            continue;
+        };
+        match fields.first().copied() {
+            Some("8") => remove_scratch = true,
+            Some("11" | "27") => {
+                if let Some(keys) = fields.get(2).and_then(|value| value.parse::<u8>().ok()) {
+                    if keys > 0 {
+                        converted_keys = Some(keys);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(keys) = converted_keys else {
+        return chart_mode.to_owned();
+    };
+    // Both converters change only the key lanes. Preserve other inputs unless removed by NoScratch.
+    let mut suffix = chart_mode
+        .split_once("key")
+        .map_or("", |(_, suffix)| suffix);
+    if remove_scratch {
+        if let Some(prefix) = suffix.strip_suffix("scratch") {
+            suffix = prefix.trim_end_matches(|ch: char| ch.is_ascii_digit());
+        }
+    }
+    format!("{keys}key{suffix}")
+}
+
 fn options_label(rate: i64, modifiers: &str, nearest: i64, tap: i64, constant: i64) -> String {
     let rate = format!("{:.3}", rate as f64 / 1000.0);
     let multiplier = rate.trim_end_matches('0').trim_end_matches('.');
@@ -411,7 +445,7 @@ pub fn read(root: &Path) -> Result<Import> {
             });
         out.plays.push(Play {
             source: Source::Rizu, id: format!("play:{id}"), chart,
-            title: m.title, artist: m.artist, mode: m.mode, level: m.level,
+            title: m.title, artist: m.artist, mode: play_mode(&m.mode, &modifiers), level: m.level,
             variant: format!("user {user} / rate {rate} / mode {mode} / {modifiers} / nearest {nearest} / tap {tap} / timings {timings:?} / subtimings {subtimings:?} / healths {healths:?} / custom {custom} / const {constant} / rate type {rate_type}"),
             at: (at > 0).then_some(at), score: None, exscore: None, max_score: None,
             accuracy: if valid { normalized_accuracy(sigma) } else { None },
@@ -434,7 +468,7 @@ pub fn read(root: &Path) -> Result<Import> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_replay, normalized_accuracy, options_label, table_tags};
+    use super::{decode_replay, normalized_accuracy, options_label, play_mode, table_tags};
 
     #[test]
     #[ignore = "requires a local Rizu installation"]
@@ -505,6 +539,20 @@ mod tests {
             table_tags("[BMS] [sl_4] [i_7] [i2_7]").collect::<Vec<_>>(),
             [("sl", "4"), ("★", "7"), ("▼", "7")]
         );
+    }
+
+    #[test]
+    fn uses_converted_key_count_for_play_mode() {
+        assert_eq!(play_mode("7key1scratch", "{{11,0,8}}"), "8key1scratch");
+        assert_eq!(
+            play_mode("7key1pedal1scratch", "{{8,0},{27,0,10}}"),
+            "10key1pedal"
+        );
+        assert_eq!(play_mode("7key", "{{11,0,8},{27,0,10}}"), "10key");
+        assert_eq!(play_mode("7key", "{{17,0,8}}"), "7key");
+        assert_eq!(play_mode("7key", "{{11,0,0}}"), "7key");
+        assert_eq!(play_mode("7key", "{{11,0,nil}}"), "7key");
+        assert_eq!(play_mode("7key", "invalid"), "7key");
     }
     #[test]
     fn converts_rizu_timing_deviation_to_normal_score() {

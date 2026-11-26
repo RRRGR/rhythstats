@@ -208,6 +208,7 @@ pub fn source(config: &Config, source: Source) -> Option<String> {
             )?;
         }
         Source::Rizu => {
+            stamp.bytes(b"converted-mode-v1");
             let path = if config.rizu.is_file() {
                 config.rizu.clone()
             } else {
