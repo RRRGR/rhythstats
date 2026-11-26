@@ -836,7 +836,7 @@ impl Dashboard {
                     ),
                 title: play.title.clone(),
                 keys,
-                accuracy: osu_accuracy(play),
+                accuracy: supplemental_score(play),
                 metadata: [
                     if play.source == Source::Osu {
                         &play.level
@@ -1221,7 +1221,9 @@ impl Dashboard {
                                                     .text_right()
                                                     .child(div().child(value))
                                                     .when(index == 0, |cell| {
-                                                        cell.children(osu_accuracy(play).map(muted))
+                                                        cell.children(
+                                                            supplemental_score(play).map(muted),
+                                                        )
                                                     })
                                                     .when_some(change, |cell, change| {
                                                         cell.child(muted(change))
@@ -2389,6 +2391,7 @@ mod history_level_tests {
             score: None,
             exscore: None,
             max_score: None,
+            chart_score: None,
             accuracy: None,
             lamp: None,
             kind: Kind::Attempt,
@@ -2644,10 +2647,12 @@ fn chart_title(play: &Play) -> String {
     }
 }
 
-fn osu_accuracy(play: &Play) -> Option<String> {
-    play.accuracy
-        .filter(|_| play.source == Source::Osu)
-        .map(|accuracy| format!("{accuracy:.2}%"))
+fn supplemental_score(play: &Play) -> Option<String> {
+    if play.source == Source::Osu {
+        play.accuracy.map(|accuracy| format!("{accuracy:.2}%"))
+    } else {
+        play.chart_score.as_ref().map(ToString::to_string)
+    }
 }
 
 fn play_cells(

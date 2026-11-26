@@ -261,6 +261,7 @@ fn parse_scores(xml: &str, metadata: &HashMap<String, Metadata>) -> Result<Impor
                     score: None,
                     exscore: None,
                     max_score: None,
+                    chart_score: None,
                     accuracy,
                     lamp: text(score, "Grade").and_then(grade),
                     kind: Kind::Attempt,

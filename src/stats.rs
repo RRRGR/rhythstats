@@ -289,6 +289,7 @@ mod tests {
             score: None,
             exscore: None,
             max_score: (id == "a").then_some(200),
+            chart_score: None,
             accuracy: Some(accuracy),
             lamp: Some(Lamp {
                 rank,

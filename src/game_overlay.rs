@@ -27,6 +27,9 @@ fn details(play: &Play) -> String {
     if let Some(accuracy) = play.accuracy.filter(|v| v.is_finite()) {
         fields.push(format!("{accuracy:.2}%"));
     }
+    if let Some(score) = &play.chart_score {
+        fields.push(score.to_string());
+    }
     if let Some(lamp) = &play.lamp {
         fields.push(escape(&lamp.name));
     }

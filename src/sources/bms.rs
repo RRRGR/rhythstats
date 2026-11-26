@@ -193,6 +193,7 @@ fn make_play(meta: &HashMap<String, Meta>, record: RecordedScore) -> Play {
         score,
         exscore: None,
         max_score: (max > 0).then_some(max),
+        chart_score: None,
         accuracy: score
             .filter(|_| max > 0)
             .map(|s| s as f64 * 100.0 / max as f64),

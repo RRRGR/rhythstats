@@ -289,6 +289,7 @@ mod tests {
                 score: Some(100),
                 exscore: None,
                 max_score: None,
+                chart_score: None,
                 accuracy: None,
                 lamp: None,
                 kind: Kind::Snapshot,

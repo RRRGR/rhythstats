@@ -250,6 +250,7 @@ fn make_play(data: &Recognition, path: &Path) -> Option<Play> {
         score: Some(score),
         exscore: data.exscore,
         max_score: Some(10_000_000),
+        chart_score: None,
         accuracy: None,
         lamp: data.lamp.clone(),
         kind,

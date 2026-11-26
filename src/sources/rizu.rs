@@ -1,5 +1,5 @@
 use super::open_sqlite;
-use crate::model::{Chart, Import, Kind, Lamp, Play, Source};
+use crate::model::{Chart, ChartScore, Import, Kind, Lamp, Play, Source};
 use anyhow::Result;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use flate2::read::ZlibDecoder;
@@ -93,6 +93,79 @@ struct Meta {
     artist: String,
     mode: String,
     level: String,
+    format: Option<i64>,
+    game_mode: Option<i64>,
+    timings: Option<i64>,
+}
+
+impl Meta {
+    fn chart_score(
+        &self,
+        play_mode: i64,
+        timings: Option<i64>,
+        subtimings: Option<i64>,
+        judges: &str,
+    ) -> Option<ChartScore> {
+        // Rizu stores counts for the selected timing system and falls back to the chart's timings.
+        let timings = timings.or(self.timings)?;
+        let format = self.format?;
+        let scoring = match (format, timings, subtimings) {
+            // Rizu's ChartFormat enum: osu = 1, bms = 3, quaver = 5.
+            (1, 2100..=2200, None | Some(0 | 1101 | 1102))
+                if play_mode == 0
+                    && self.game_mode.map_or_else(
+                        || {
+                            self.mode
+                                .split_once("key")
+                                .and_then(|(keys, _)| keys.parse::<u8>().ok())
+                                .is_some_and(|keys| keys > 0)
+                        },
+                        |mode| mode == 0,
+                    ) =>
+            {
+                format
+            }
+            (3, 2500..=2503, _) | (5, 2400, _) => format,
+            _ => return None,
+        };
+        // Rizu's IntegerArray is stored as Lua table text such as {10,20,2,0,0,1}.
+        let judges = judges
+            .trim()
+            .strip_prefix('{')?
+            .strip_suffix('}')?
+            .split(',')
+            .map(|value| value.trim().parse::<u32>().ok())
+            .collect::<Option<Vec<_>>>()?;
+        let total: u64 = judges.iter().copied().map(u64::from).sum();
+        if total == 0 {
+            return None;
+        }
+        let accuracy = |weights: [f64; 6]| {
+            let weighted: f64 = weights
+                .iter()
+                .zip(&judges)
+                .map(|(weight, &count)| weight * f64::from(count))
+                .sum();
+            (weighted * 100.0 / (weights[0] * total as f64)).max(0.0)
+        };
+        match (scoring, judges.as_slice()) {
+            (1, [_, _, _, _, _, _]) if subtimings == Some(1102) => {
+                Some(ChartScore::OsuManiaV2(accuracy([
+                    305.0, 300.0, 200.0, 100.0, 50.0, 0.0,
+                ])))
+            }
+            (1, [_, _, _, _, _, _]) => Some(ChartScore::OsuManiaV1(accuracy([
+                300.0, 300.0, 200.0, 100.0, 50.0, 0.0,
+            ]))),
+            (3, [perfect, great, _, _, _]) => Some(ChartScore::BmsExScore(
+                u64::from(*perfect) * 2 + u64::from(*great),
+            )),
+            (5, [_, _, _, _, _, _]) => Some(ChartScore::QuaverAccuracy(accuracy([
+                100.0, 98.25, 65.0, 25.0, -100.0, -50.0,
+            ]))),
+            _ => None,
+        }
+    }
 }
 
 fn chart_id(hash: &str, index: i64) -> String {
@@ -293,12 +366,30 @@ pub fn read(root: &Path) -> Result<Import> {
     let db = open_sqlite(&path)?;
     let mut out = Import::default();
     let mut metadata = HashMap::new();
-    let mut q = db.prepare(
+    let (has_format, has_mode, has_timings) = db.query_row(
+        "SELECT count(*) FILTER (WHERE name='format') > 0,
+                count(*) FILTER (WHERE name='mode') > 0,
+                count(*) FILTER (WHERE name='timings') > 0
+         FROM pragma_table_info('chartmetas')",
+        [],
+        |row| {
+            Ok((
+                row.get::<_, bool>(0)?,
+                row.get::<_, bool>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
+        },
+    )?;
+    let chart_format = if has_format { "m.format" } else { "NULL" };
+    let chart_mode = if has_mode { "m.mode" } else { "NULL" };
+    let chart_timings = if has_timings { "m.timings" } else { "NULL" };
+    let mut q = db.prepare(&format!(
         "SELECT m.hash, m.`index`, coalesce(m.title,''), coalesce(m.artist,''),
-                coalesce(m.inputmode,''), coalesce(m.name,''), m.level
+                coalesce(m.inputmode,''), coalesce(m.name,''), m.level,
+                {chart_format}, {chart_mode}, {chart_timings}
          FROM (SELECT DISTINCT hash, `index` FROM chartplays) p
          JOIN chartmetas m ON m.hash=p.hash AND m.`index`=p.`index`",
-    )?;
+    ))?;
     for row in q.query_map([], |r| {
         Ok((
             r.get::<_, String>(0)?,
@@ -308,9 +399,12 @@ pub fn read(root: &Path) -> Result<Import> {
             r.get::<_, String>(4)?,
             r.get::<_, String>(5)?,
             r.get::<_, Option<f64>>(6)?,
+            r.get_ref(7)?.as_i64().ok(),
+            r.get_ref(8)?.as_i64().ok(),
+            r.get_ref(9)?.as_i64().ok(),
         ))
     })? {
-        let (hash, index, title, artist, mode, name, level) = row?;
+        let (hash, index, title, artist, mode, name, level, format, game_mode, timings) = row?;
         let id = chart_id(&hash, index);
         out.charts
             .extend(table_tags(&name).map(|(symbol, level)| Chart {
@@ -331,6 +425,9 @@ pub fn read(root: &Path) -> Result<Import> {
             artist,
             mode,
             level,
+            format,
+            game_mode,
+            timings,
         };
         metadata.insert(id, m);
     }
@@ -371,17 +468,24 @@ pub fn read(root: &Path) -> Result<Import> {
             }
         }
     }
-    let has_replay_hash: bool = db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('chartplays') WHERE name='replay_hash')",
+    let (has_replay_hash, has_judges): (bool, bool) = db.query_row(
+        "SELECT count(*) FILTER (WHERE name='replay_hash') > 0,
+                count(*) FILTER (WHERE name='judges') > 0
+         FROM pragma_table_info('chartplays')",
         [],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
     let replay_column = if has_replay_hash {
         "replay_hash"
     } else {
         "NULL"
     };
-    let mut q = db.prepare(&format!("SELECT id,hash,`index`,created_at,accuracy,pass,compute_state,user_id,rate,mode,modifiers,nearest,tap_only,timings,subtimings,healths,custom,`const`,rate_type,{replay_column} FROM chartplays"))?;
+    let judges = if has_judges {
+        "CAST(judges AS TEXT)"
+    } else {
+        "NULL"
+    };
+    let mut q = db.prepare(&format!("SELECT id,hash,`index`,created_at,accuracy,pass,compute_state,user_id,rate,mode,modifiers,nearest,tap_only,timings,subtimings,healths,custom,`const`,rate_type,{replay_column},{judges} FROM chartplays"))?;
     for row in q.query_map([], |r| {
         Ok((
             r.get::<_, i64>(0)?,
@@ -404,6 +508,7 @@ pub fn read(root: &Path) -> Result<Import> {
             r.get::<_, i64>(17)?,
             r.get::<_, i64>(18)?,
             r.get::<_, Option<String>>(19)?,
+            r.get_ref(20)?.as_str().ok().map(str::to_owned),
         ))
     })? {
         let (
@@ -427,11 +532,19 @@ pub fn read(root: &Path) -> Result<Import> {
             constant,
             rate_type,
             replay_hash,
+            judges,
         ) = row?;
         let chart = chart_id(&hash, index);
         let m = metadata.get(&chart).cloned().unwrap_or_default();
         // Computation state 0 is new and 2 is invalid; neither has a reliable result.
         let valid = state == 1;
+        let chart_score = if valid {
+            judges
+                .as_deref()
+                .and_then(|judges| m.chart_score(mode, timings, subtimings, judges))
+        } else {
+            None
+        };
         let stats = replay_hash
             .as_deref()
             .filter(|hash| hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -449,6 +562,7 @@ pub fn read(root: &Path) -> Result<Import> {
             variant: format!("user {user} / rate {rate} / mode {mode} / {modifiers} / nearest {nearest} / tap {tap} / timings {timings:?} / subtimings {subtimings:?} / healths {healths:?} / custom {custom} / const {constant} / rate type {rate_type}"),
             at: (at > 0).then_some(at), score: None, exscore: None, max_score: None,
             accuracy: if valid { normalized_accuracy(sigma) } else { None },
+            chart_score,
             lamp: valid.then(|| Lamp { rank: if pass != 0 { 1 } else { 0 }, name: if pass != 0 { "Passed" } else { "Failed" }.into() }),
             kind: Kind::Attempt,
             misses: None,
@@ -468,7 +582,61 @@ pub fn read(root: &Path) -> Result<Import> {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_replay, normalized_accuracy, options_label, play_mode, table_tags};
+    use super::{decode_replay, normalized_accuracy, options_label, play_mode, table_tags, Meta};
+
+    #[test]
+    fn uses_the_saved_mania_score_version_and_timing_system() {
+        let chart = Meta {
+            format: Some(1),
+            game_mode: Some(0),
+            timings: Some(2180),
+            ..Meta::default()
+        };
+        let format = |timings, subtimings, counts| {
+            chart
+                .chart_score(0, timings, subtimings, counts)
+                .map(|score| score.to_string())
+        };
+        assert_eq!(
+            format(None, None, "{1,1,1,1,1,1}").as_deref(),
+            Some("osu! V1 52.78%")
+        );
+        assert_eq!(
+            format(Some(2190), Some(1102), "{1,1,1,1,1,1}").as_deref(),
+            Some("osu! V2 52.19%")
+        );
+        assert!(format(Some(100), Some(1102), "{1,1,1,1,1,1}").is_none());
+        assert!(format(None, Some(42), "{1,1,1,1,1,1}").is_none());
+        assert!(format(None, None, "{1,2,3}").is_none());
+        assert!(format(None, None, "{0,0,0,0,0,0}").is_none());
+        assert!(format(None, None, "{1,1,1,1,1,-1}").is_none());
+        assert!(chart.chart_score(1, None, None, "{1,1,1,1,1,1}").is_none());
+    }
+
+    #[test]
+    fn calculates_bms_and_quaver_scores_only_for_matching_chart_formats() {
+        let format = |format, timings, counts| {
+            Meta {
+                format: Some(format),
+                ..Meta::default()
+            }
+            .chart_score(0, Some(timings), None, counts)
+            .map(|score| score.to_string())
+        };
+        assert_eq!(
+            format(3, 2503, "{10,3,0,0,2}").as_deref(),
+            Some("BMS EX 23")
+        );
+        assert_eq!(
+            format(5, 2400, "{1,2,0,0,0,0}").as_deref(),
+            Some("Quaver 98.83%")
+        );
+        assert_eq!(
+            format(5, 2400, "{0,0,0,0,1,0}").as_deref(),
+            Some("Quaver 0.00%")
+        );
+        assert!(format(3, 2180, "{1,1,1,1,1,1}").is_none());
+    }
 
     #[test]
     #[ignore = "requires a local Rizu installation"]
@@ -482,8 +650,13 @@ mod tests {
             .filter(|p| p.estimated_presses.is_some())
             .count();
         eprintln!(
-            "Rizu: {count}/{} replays in {:?}",
+            "Rizu: {count}/{} replays, {} format scores in {:?}",
             import.plays.len(),
+            import
+                .plays
+                .iter()
+                .filter(|p| p.chart_score.is_some())
+                .count(),
             start.elapsed()
         );
         assert!(count > 0);

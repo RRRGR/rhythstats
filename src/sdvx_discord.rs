@@ -199,6 +199,7 @@ mod tests {
             score: Some(9_900_000),
             exscore: Some(1000),
             max_score: Some(10_000_000),
+            chart_score: None,
             accuracy: None,
             lamp: Some(Lamp {
                 rank: 2,

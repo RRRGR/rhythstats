@@ -357,6 +357,7 @@ fn scores(
                 score: Some(i64::from(score)),
                 exscore: None,
                 max_score: None,
+                chart_score: None,
                 accuracy: (possible > 0.0).then_some(earned * 100.0 / possible),
                 lamp: None,
                 kind: Kind::Attempt,

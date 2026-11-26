@@ -111,6 +111,7 @@ pub fn read(root: &Path) -> Result<Import> {
             at: (at > 0).then_some(at),
             score: (0..=10_000_000).contains(&score).then_some(score),
             max_score: Some(10_000_000),
+            chart_score: None,
             accuracy: None,
             exscore,
             lamp: lamp(clear),

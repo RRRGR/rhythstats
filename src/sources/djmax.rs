@@ -345,6 +345,7 @@ fn parse(data: &Value) -> Option<Play> {
         score,
         exscore: None,
         max_score: Some(1_000_000),
+        chart_score: None,
         accuracy,
         lamp,
         kind: Kind::Attempt,

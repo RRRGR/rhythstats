@@ -252,6 +252,7 @@ mod tests {
             at: Some(1_700_000_000),
             score: Some(score),
             max_score: Some(10_000_000),
+            chart_score: None,
             accuracy: None,
             exscore: Some(exscore),
             lamp: Some(Lamp {

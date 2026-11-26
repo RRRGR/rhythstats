@@ -115,6 +115,25 @@ impl BmzInput {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum ChartScore {
+    OsuManiaV1(f64),
+    OsuManiaV2(f64),
+    BmsExScore(u64),
+    QuaverAccuracy(f64),
+}
+
+impl std::fmt::Display for ChartScore {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OsuManiaV1(value) => write!(out, "osu! V1 {value:.2}%"),
+            Self::OsuManiaV2(value) => write!(out, "osu! V2 {value:.2}%"),
+            Self::BmsExScore(value) => write!(out, "BMS EX {value}"),
+            Self::QuaverAccuracy(value) => write!(out, "Quaver {value:.2}%"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Play {
     pub source: Source,
     pub id: String,
@@ -144,6 +163,8 @@ pub struct Play {
     pub exscore: Option<i64>,
     pub max_score: Option<i64>,
     pub accuracy: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chart_score: Option<ChartScore>,
     pub lamp: Option<Lamp>,
     pub kind: Kind,
 }
@@ -519,6 +540,7 @@ mod tests {
             score: Some(score),
             exscore: None,
             max_score: Some(100),
+            chart_score: None,
             accuracy: None,
             lamp: Some(Lamp {
                 rank,
@@ -582,6 +604,7 @@ mod tests {
             score: Some(score),
             exscore: None,
             max_score: Some(100),
+            chart_score: None,
             accuracy: None,
             lamp: None,
             kind,
