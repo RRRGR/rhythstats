@@ -1,6 +1,6 @@
 use crate::{
     model::{Chart, Config, Import, Kind, Play, SdvxMode, Source},
-    sources::{bms, djmax, etterna, ksm, osu, rizu, sdvx, sdvx_capture},
+    sources::{bms, djmax, etterna, ksm, ksm_capture, osu, rizu, sdvx, sdvx_capture},
     store::Store,
 };
 use anyhow::{Context, Result};
@@ -206,7 +206,9 @@ fn process_sources(system: &mut System, config: &Config) -> BTreeSet<Source> {
             match name.as_str() {
                 "bmz-player.exe" => Some(Source::Bmz),
                 "beatoraja.exe" | "lr2oraja.exe" => Some(Source::Beatoraja),
-                "ksm-enhanced-vertical.exe" | "kshootmania.exe" => Some(Source::Ksm),
+                "ksm-enhanced-vertical.exe" | "ksm-enhanced.exe" | "kshootmania.exe" => {
+                    Some(Source::Ksm)
+                }
                 "osu!.exe" => Some(Source::Osu),
                 "djmax respect v.exe" => Some(Source::Djmax),
                 "rizu.exe" | "soundsphere.exe" => Some(Source::Rizu),
@@ -345,6 +347,8 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
     let mut hotkey = crate::sources::sdvx_hotkey::Hotkey::default();
     let mut stream = None::<crate::sdvx_stream::Stream>;
     let mut tracker = djmax::Tracker::default();
+    let mut ksm_tracker = ksm_capture::Tracker::default();
+    let mut ksm_capture_error = None;
     let mut sdvx_tracker = sdvx_capture::Tracker::default();
     let mut data = Data::default();
     let mut load_scope = true;
@@ -380,8 +384,6 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             pending_review.insert(*source, 3);
         }
         let mut review = false;
-        let watching_ksm = last_full_scan.is_some()
-            && (running.contains(&Source::Ksm) || pending_review.contains_key(&Source::Ksm));
         let periodic = last_full_scan.is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
         if next_scan || periodic {
             last_full_scan = Some(Instant::now());
@@ -409,23 +411,15 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             {
                 continue;
             }
-            let result = import_source(
-                &mut store,
-                &config,
-                source,
-                now,
-                watching_ksm,
-                force,
-                |force| {
-                    read_source(
-                        &config,
-                        source,
-                        &mut tracker,
-                        running.contains(&source),
-                        force,
-                    )
-                },
-            )
+            let result = import_source(&mut store, &config, source, now, false, force, |force| {
+                read_source(
+                    &config,
+                    source,
+                    &mut tracker,
+                    running.contains(&source),
+                    force,
+                )
+            })
             .map(|(updated, notices)| {
                 reload |= updated;
                 notices
@@ -454,6 +448,18 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                 }
             }
         }
+        let capture = ksm_tracker
+            .scan(&config.ksm, running.contains(&Source::Ksm), &data.charts)
+            .and_then(|()| {
+                if let Some(play) = &ksm_tracker.pending {
+                    reload |= store.record_attempt(&scope(&config, Source::Ksm), play)?;
+                    ksm_tracker.pending = None;
+                }
+                Ok(())
+            });
+        let error = capture.err().map(|e| format!("K-Shoot MANIA: {e:#}"));
+        changed |= error != ksm_capture_error;
+        ksm_capture_error = error;
         let capture_scope = capture_scope(&config);
         if config.sdvx_mode == SdvxMode::Capture && !config.sdvx_screenshots.as_os_str().is_empty()
         {
@@ -518,7 +524,10 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
         if changed || reload || review || data.loading {
             data.loading = false;
             data.running = running.clone();
-            data.error = config_error.clone().or_else(|| overlay_error.clone());
+            data.error = config_error
+                .clone()
+                .or_else(|| overlay_error.clone())
+                .or_else(|| ksm_capture_error.clone());
             let message = Data {
                 review,
                 saved_config: saved_config.take(),
@@ -574,6 +583,11 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                     Ok(()) => {
                         config_error = None;
                         saved_config = Some((*new_config).clone());
+                        if config.ksm != new_config.ksm
+                            || config.ksm_profile != new_config.ksm_profile
+                        {
+                            ksm_tracker = ksm_capture::Tracker::default();
+                        }
                         config = *new_config;
                         load_scope = true;
                         tracker = djmax::Tracker::default();

@@ -33,7 +33,7 @@ ZIP を書き込み可能なフォルダーに展開し、`rhythstats.exe` を�
 | --- | --- |
 | BMZ Player | プレー履歴、ベストスコア・ランプ、登録済みの難易度表。移行済みベストはプレー回数に含めません。 |
 | beatoraja / LR2oraja | スコア、スコアログ、プレー時のデータログ、難易度表キャッシュ。旧形式では同一譜面・モードの最後のプレーだけが残るため、全試行の復元はできません。監視中に取得した記録は RhythStats に蓄積されます。 |
-| K-Shoot MANIA | ゲーム内レベルと OS/US v5 難易度表。累積ベストを保存する `.ksc` を読み取り、監視中に検出したベスト更新を振り返りに表示します。 |
+| K-Shoot MANIA | リザルト画面から各プレーを記録し、`.ksc` から累積ベストを読み取ります。ゲーム内レベルと OS/US v5 難易度表に対応します。 |
 | osu! stable | ローカルに保存されたプレーを履歴と振り返りに表示します。設定ではインストール先とその配下の Screenshots フォルダーのどちらも指定できます。 |
 | DJMAX RESPECT V | プレーフォルダーに対応するフォアグラウンドの結果画面と、設定した Steam スクリーンショットを Windows 標準 OCR で読み取ります。キー数と難易度を読み取れた結果を集計します。 |
 | コナステ版 SOUND VOLTEX | ゲーム画面・保存画像からの記録、sdvx_helper v2 の履歴、自己ベスト、VOLFORCE。 |
@@ -75,6 +75,8 @@ ZIP を書き込み可能なフォルダーに展開し、`rhythstats.exe` を�
 BMS は通常難易度表、発狂BMS、Satellite、Stella、第三期Overjoy、NEW GENERATION、第2通常・第2発狂、Solar、Supernova などの登録済みの表に対応しています。プレイヤー側で新しい表を取得した場合は「再読み込み」で反映できます。 [Satellite](https://stellabms.xyz/sl/table.html) · [Stella](https://stellabms.xyz/st/table.html) · [NEW GENERATION](https://rattoto10.jounin.jp/)
 
 K-Shoot MANIA の難易度表は指定の v5 を同梱しています。同名曲や差分があり、一意に特定できないスコアはゲーム内難易度で確認できます。 [発狂KSM OS/US 難易度表](https://docs.google.com/spreadsheets/d/13KWwfk0_gyNdVad-8Bhy7F1r2mYRSykh9vC0qx6fSkM/edit#gid=144278610)
+
+K-Shoot MANIA のプレー履歴を記録するには、「設定」でゲームフォルダーとプロファイルを選び、RhythStats を起動したままプレーしてください。ゲームを手前に表示し、リザルト画面を数秒表示すると、Windows 標準 OCR で読み取った曲名・譜面・スコアを日次、履歴、OBS オーバーレイに反映します。自己ベスト未更新のプレーも対象です。リザルトのレイアウトを変更するスキンや OCR が読み取れない画面では記録できない場合があります。プレー日時はリザルトを読み取った時刻です。
 
 DJMAX のライブ取り込みでは結果画面を数秒間表示してください。認識できなかった場合は Steam スクリーンショットから取り込めます。
 

@@ -69,6 +69,13 @@ impl Store {
         self.merge_checked(scope, source, import, time, watching_ksm, None)
     }
 
+    pub fn record_attempt(&mut self, scope: &str, play: &Play) -> Result<bool> {
+        let tx = self.0.transaction()?;
+        let changed = merge_records(&tx, scope, std::slice::from_ref(play), 0, false)?;
+        tx.commit()?;
+        Ok(changed)
+    }
+
     pub fn merge_checked(
         &mut self,
         scope: &str,

@@ -3,6 +3,8 @@ pub mod djmax;
 pub mod etterna;
 pub mod fingerprint;
 pub mod ksm;
+pub mod ksm_capture;
+mod ksm_result;
 pub mod osu;
 mod replay_cache;
 pub mod rizu;

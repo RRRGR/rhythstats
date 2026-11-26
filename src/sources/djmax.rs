@@ -135,6 +135,15 @@ fn hash(s: &str) -> u64 {
 
 #[cfg(windows)]
 fn recognize(file: Option<&Path>, exe: &Path) -> Result<Option<Value>> {
+    run_ocr(file, exe, false)
+}
+
+pub(super) fn recognize_text(file: &Path) -> Result<Option<Value>> {
+    run_ocr(Some(file), Path::new(""), true)
+}
+
+#[cfg(windows)]
+fn run_ocr(file: Option<&Path>, exe: &Path, text_only: bool) -> Result<Option<Value>> {
     use std::os::windows::process::CommandExt;
     let output = Command::new("powershell.exe")
         .args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", OCR])
@@ -143,6 +152,10 @@ fn recognize(file: Option<&Path>, exe: &Path) -> Result<Option<Value>> {
             file.map(|p| p.as_os_str()).unwrap_or_default(),
         )
         .env("DJMAX_EXE", exe)
+        .env(
+            "RHYTHSTATS_OCR_TEXT_ONLY",
+            if text_only { "1" } else { "0" },
+        )
         .creation_flags(0x08000000)
         .output()
         .context("starting Windows OCR")?;
@@ -158,6 +171,10 @@ fn recognize(file: Option<&Path>, exe: &Path) -> Result<Option<Value>> {
 }
 #[cfg(not(windows))]
 fn recognize(_: Option<&Path>, _: &Path) -> Result<Option<Value>> {
+    Ok(None)
+}
+#[cfg(not(windows))]
+pub(super) fn recognize_text(_: &Path) -> Result<Option<Value>> {
     Ok(None)
 }
 

@@ -59,6 +59,18 @@ try {
             $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
             if (!$engine) { throw 'Windows OCR has no installed recognition language.' }
             $result = Await ($engine.RecognizeAsync($software)) ([Windows.Media.Ocr.OcrResult])
+            if ($env:RHYTHSTATS_OCR_TEXT_ONLY -eq '1') {
+                $lines = @($result.Lines | ForEach-Object {
+                    $words = @($_.Words)
+                    if ($words.Count) {
+                        $left = ($words | ForEach-Object { $_.BoundingRect.X } | Measure-Object -Minimum).Minimum
+                        $top = ($words | ForEach-Object { $_.BoundingRect.Y } | Measure-Object -Minimum).Minimum
+                        [PSCustomObject]@{ text = $_.Text; x = $left / $decoder.PixelWidth; y = $top / $decoder.PixelHeight }
+                    }
+                })
+                [PSCustomObject]@{ lines = $lines; width = $decoder.PixelWidth; height = $decoder.PixelHeight } | ConvertTo-Json -Depth 5 -Compress
+                return
+            }
             # The small difficulty badge needs its own enlarged OCR pass. The
             # neighboring stars share its color; count only a contiguous prefix.
             $picture = [System.Drawing.Bitmap]::FromFile($file)
