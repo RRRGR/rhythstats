@@ -4,6 +4,8 @@ mod activity;
 mod game_overlay;
 mod i18n;
 mod image_export;
+mod input_overlay;
+mod live_input;
 mod model;
 mod sdvx_discord;
 mod sdvx_mobile;

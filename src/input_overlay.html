@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RhythStats · 打鍵数</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; padding: 10px; background: transparent; color: #f0f5fc; font: 600 16px "Segoe UI", sans-serif }
+  main { width: max-content; padding: 16px 20px; background: #152031eb; border: 1px solid #617189; border-radius: 14px }
+  #board:not(:empty) { margin-bottom: 15px }
+  .deck, .center, .volumes, .bt, .fx, .totals { display: flex; align-items: center; justify-content: center; gap: 8px }
+  .deck { gap: 18px }
+  .center { flex-direction: column; gap: 8px }
+  .volumes { justify-content: space-between; gap: 40px }
+  .keys { display: grid; grid-template-columns: repeat(7, 28px); height: 108px; align-items: end }
+  .key, .start, .fx-key { display: grid; place-items: center; color: #25394f; background: linear-gradient(#fcfeff, #c4d2e1);
+    border: 2px solid #9caec0; border-radius: 5px; box-shadow: 0 4px 0 #495869; font-weight: 700 }
+  .keys .key { width: 40px; height: 65px; justify-self: center }
+  .keys .raised { align-self: start; background: linear-gradient(#448cdc, #234d80); color: white; height: 42px }
+  .start { width: 56px; height: 23px; font-size: 10px; border-radius: 10px }
+  .bt .key { width: 52px; height: 49px }
+  .fx-key { width: 84px; height: 28px; background: #ffac5a; color: #362822 }
+  .active.key, .active.start, .active.fx-key { background: #8dfbff; color: #102b42; box-shadow: 0 0 15px #41ddfa; transform: translateY(2px) }
+  .disc { position: relative; width: 115px; height: 115px; border-radius: 50%; border: 5px solid #9aaac1;
+    background: repeating-radial-gradient(circle, #1c2635 0 5px, #455062 6px 7px, #182231 8px 12px) }
+  .disc .needle { position: absolute; width: 4px; height: 44%; left: calc(50% - 2px); top: 6%; border-radius: 2px; background: #fc7395; transform-origin: 50% 100% }
+  .volumes .disc { width: 50px; height: 50px }
+  .disc.active { border-color: #83f8ff; box-shadow: 0 0 16px #31ddff }
+  .disc.right.active { border-color: #ff8bcd; box-shadow: 0 0 16px #ed55b4 }
+  .totals { gap: 24px; justify-content: space-between }
+  .totals div { display: grid; gap: 2px }
+  small, footer { color: #becbdb; font-size: 12px }
+  strong { font-size: 24px; font-variant-numeric: tabular-nums }
+  footer { margin-top: 7px }
+</style>
+<main>
+  <div id="board"></div>
+  <div class="totals">
+    <div><small>今日の打鍵数</small><strong id="day">—</strong></div>
+    <div><small>累計打鍵数</small><strong id="lifetime">—</strong></div>
+  </div>
+  <footer id="status">接続中</footer>
+</main>
+<script>
+  const board = document.querySelector('#board');
+  const layout = location.pathname.replace(/\/$/, '');
+  const button = (slot, label, style = 'key') =>
+    `<div class="${style}" data-slot="${slot}">${label}</div>`;
+  const disc = (id, style = '') =>
+    `<div class="disc ${style}" data-disc="${id}"><div class="needle"></div></div>`;
+
+  if (layout === '/iidx' || !layout) {
+    const keys = [1, 2, 3, 4, 5, 6, 7].map(n => button('iidx_' + n, n, n % 2 ? 'key' : 'key raised')).join('');
+    board.innerHTML = `<div class="deck">${disc('iidx_scratch')}<div class="center">
+      ${button('iidx_start', 'START', 'start')}<div class="keys">${keys}</div></div></div>`;
+  } else if (layout === '/sdvx') {
+    const bt = ['a', 'b', 'c', 'd'].map(k => button('sdvx_bt_' + k, 'BT-' + k.toUpperCase())).join('');
+    board.innerHTML = `<div class="center"><div class="volumes">${disc('sdvx_vol_l')}
+      ${button('sdvx_start', 'START', 'start')}${disc('sdvx_vol_r', 'right')}</div>
+      <div class="bt">${bt}</div><div class="fx">${button('sdvx_fx_l', 'FX-L', 'fx-key')}${button('sdvx_fx_r', 'FX-R', 'fx-key')}</div></div>`;
+  }
+
+  const counts = new Map();
+  const flashUntil = new Map();
+  const angles = new Map();
+  let lastFrame = performance.now();
+  async function refresh() {
+    try {
+      const response = await fetch('/state', {cache: 'no-store'});
+      if (!response.ok) throw Error();
+      const state = await response.json();
+      const now = performance.now();
+      const active = new Set();
+      for (const [slot, held, count] of state.buttons) {
+        if (counts.has(slot) && count > counts.get(slot)) flashUntil.set(slot, now + 85);
+        counts.set(slot, count);
+        if (held || now < (flashUntil.get(slot) || 0)) active.add(slot);
+      }
+      for (const key of board.querySelectorAll('[data-slot]')) {
+        key.classList.toggle('active', active.has(key.dataset.slot));
+      }
+      for (const knob of board.querySelectorAll('[data-disc]')) {
+        const id = knob.dataset.disc;
+        const left = active.has(id + '_left'), right = active.has(id + '_right');
+        const angle = (angles.get(id) || 0) + (right - left) * Math.min(now - lastFrame, 100) * 0.5;
+        angles.set(id, angle % 360);
+        knob.classList.toggle('active', left || right);
+        knob.firstElementChild.style.transform = `rotate(${angle}deg)`;
+      }
+      lastFrame = now;
+      for (const field of ['day', 'lifetime']) {
+        document.getElementById(field).textContent = state[field]?.toLocaleString() ?? '—';
+      }
+      document.getElementById('status').textContent = state.raw ? (state.enabled ? '実測 · 計測中' : '実測 · 停止中') : '履歴から推定';
+    } catch {
+      document.getElementById('status').textContent = '未接続';
+      board.querySelectorAll('.active').forEach(node => node.classList.remove('active'));
+    }
+    setTimeout(refresh, 33);
+  }
+  refresh();
+</script>
+</html>
