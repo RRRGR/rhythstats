@@ -3,12 +3,32 @@ Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
 $reader = New-Object System.IO.StreamReader([Console]::OpenStandardInput(), [System.Text.Encoding]::UTF8)
 $data = $reader.ReadToEnd() | ConvertFrom-Json
+$measureBitmap = New-Object System.Drawing.Bitmap(1, 1)
+$measureGraphics = [System.Drawing.Graphics]::FromImage($measureBitmap)
+$small = New-Object System.Drawing.Font($data.font, 10)
+function LampLabelLines($lamps) {
+    $lines = 1
+    $used = 0.0
+    foreach ($lamp in $lamps) {
+        $width = [Math]::Min(350, [Math]::Ceiling($measureGraphics.MeasureString($lamp.label, $small).Width) + 20)
+        if ($used -gt 0 -and $used + $width -gt 350) { $lines++; $used = 0 }
+        $used += $width
+    }
+    return $lines
+}
+function StatsRowHeight($row) {
+    $lines = 1
+    foreach ($cell in $row.cells) { $lines = [Math]::Max($lines, @($cell -split "`n").Count) }
+    $height = 20 + 20 * $lines
+    if (-not $row.detail -and @($row.lamps).Count -gt 0) {
+        $height = [Math]::Max($height, 38 + 20 * (LampLabelLines $row.lamps))
+    }
+    return $height
+}
 $height = 152
 if ($null -ne $data.stats_rows) {
     foreach ($r in $data.stats_rows) {
-        $lines = 1
-        foreach ($cell in $r.cells) { $lines = [Math]::Max($lines, @($cell -split "`n").Count) }
-        $height += 20 + 20 * $lines
+        $height += StatsRowHeight $r
     }
     if (@($data.stats_rows).Count -eq 0) { $height += 55 }
 }
@@ -33,7 +53,6 @@ $muted = New-Object System.Drawing.SolidBrush((ThemeColor $data.palette.muted))
 $panel = New-Object System.Drawing.SolidBrush((ThemeColor $data.palette.panel))
 $line = New-Object System.Drawing.Pen((ThemeColor $data.palette.line))
 $normal = New-Object System.Drawing.Font($data.font, 12)
-$small = New-Object System.Drawing.Font($data.font, 10)
 $highlightFont = New-Object System.Drawing.Font($data.font, 26, [System.Drawing.FontStyle]::Bold)
 $bold = New-Object System.Drawing.Font($data.font, 19, [System.Drawing.FontStyle]::Bold)
 $fmt = New-Object System.Drawing.StringFormat
@@ -65,9 +84,7 @@ if ($null -ne $data.stats_rows) {
     for ($i = 0; $i -lt 4; $i++) { Draw $data.headers[$i] $small $muted $x[$i] 108 $widths[$i] 22 }
     $y = 140
     foreach ($r in $data.stats_rows) {
-        $lines = 1
-        foreach ($cell in $r.cells) { $lines = [Math]::Max($lines, @($cell -split "`n").Count) }
-        $rowHeight = 20 + 20 * $lines
+        $rowHeight = StatsRowHeight $r
         $g.DrawLine($line, 24, $y, 1176, $y)
         for ($i = 0; $i -lt 4; $i++) {
             $textX = $x[$i]
@@ -76,6 +93,30 @@ if ($null -ne $data.stats_rows) {
             foreach ($part in ($r.cells[$i] -split "`n")) {
                 Draw $part $small $foreground $textX $lineY ($widths[$i] - ($textX - $x[$i])) 20
                 $lineY += 20
+            }
+        }
+        if (-not $r.detail -and @($r.lamps).Count -gt 0) {
+            $total = ($r.lamps | Measure-Object -Property count -Sum).Sum
+            $left = 815.0
+            $cumulative = 0
+            foreach ($lamp in $r.lamps) {
+                $cumulative += $lamp.count
+                $right = 815.0 + 350.0 * $cumulative / $total
+                $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, ($lamp.color -shr 16) -band 255, ($lamp.color -shr 8) -band 255, $lamp.color -band 255))
+                $g.FillRectangle($brush, [float]$left, [float]($y + 8), [float]($right - $left), [float]9)
+                $brush.Dispose()
+                $left = $right
+            }
+            $labelX = 815.0
+            $labelY = $y + 25
+            foreach ($lamp in $r.lamps) {
+                $labelWidth = [Math]::Min(350, [Math]::Ceiling($measureGraphics.MeasureString($lamp.label, $small).Width) + 20)
+                if ($labelX -gt 815 -and $labelX + $labelWidth -gt 1165) { $labelX = 815.0; $labelY += 20 }
+                $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(255, ($lamp.color -shr 16) -band 255, ($lamp.color -shr 8) -band 255, $lamp.color -band 255))
+                $g.FillRectangle($brush, [float]$labelX, [float]($labelY + 5), [float]8, [float]8)
+                $brush.Dispose()
+                Draw $lamp.label $small $muted ($labelX + 12) $labelY ($labelWidth - 12) 20
+                $labelX += $labelWidth
             }
         }
         $y += $rowHeight
@@ -120,6 +161,6 @@ foreach ($r in $data.rows) {
 if (@($data.rows).Count -eq 0) { Draw $data.empty $normal $muted 24 $y 1100 30 }
 }
 if ($data.copy) { [System.Windows.Forms.Clipboard]::SetImage($bmp) } else { $bmp.Save($data.path, [System.Drawing.Imaging.ImageFormat]::Png) }
-$g.Dispose(); $bmp.Dispose(); $foreground.Dispose(); $muted.Dispose(); $panel.Dispose(); $line.Dispose(); $normal.Dispose(); $small.Dispose(); $highlightFont.Dispose(); $bold.Dispose(); $fmt.Dispose()
+$g.Dispose(); $bmp.Dispose(); $foreground.Dispose(); $muted.Dispose(); $panel.Dispose(); $line.Dispose(); $normal.Dispose(); $small.Dispose(); $highlightFont.Dispose(); $bold.Dispose(); $fmt.Dispose(); $measureGraphics.Dispose(); $measureBitmap.Dispose()
 [Console]::Out.Write('ok')
 

@@ -9,7 +9,7 @@
 ## Changes
 
 - Make focused changes that directly address the task.
-- When using sub-agents, select the `gpt-6.1-terra` model with `high` reasoning effort.
+- Use sub-agents with the `gpt-6.1-terra` model with `high` reasoning effort.
 - Follow the surrounding code style and existing module boundaries.
 - Do not overwrite or revert unrelated user changes in the working tree.
 - Update documentation when behavior or user-facing configuration changes.

@@ -1,7 +1,7 @@
 mod input_activity;
 use crate::{
     i18n::Language,
-    image_export::{self, ImageData, ImageRow, StatsImageRow},
+    image_export::{self, ImageData, ImageRow, StatsImageRow, StatsLamp},
     model::{
         daily_updates, daily_updates_for_dates, japan_time, summarize, today, BmzInput, BmzRule,
         Chart, Config, DailyUpdate, Kind, Play, SdvxMode, Source, StatsGame,
@@ -1638,20 +1638,21 @@ impl Dashboard {
         let mut rows = Vec::new();
         for level in levels {
             let total = level.charts.len();
-            let distribution = level
+            let lamps = level
                 .lamps
                 .iter()
                 .rev()
-                .map(|((_, name), count)| {
-                    format!(
+                .map(|((rank, name), count)| StatsLamp {
+                    label: format!(
                         "{} {} ({:.0}%)",
                         lang.text(name),
                         count,
                         *count as f64 * 100.0 / total as f64
-                    )
+                    ),
+                    count: *count,
+                    color: lamp_color(*rank),
                 })
-                .collect::<Vec<_>>()
-                .join("\n");
+                .collect::<Vec<_>>();
             let miss = level
                 .average_min_miss_percentage
                 .map_or_else(|| "—".to_owned(), |value| format!("{value:.2}%"));
@@ -1670,9 +1671,10 @@ impl Dashboard {
                         .average
                         .map_or_else(|| "—".into(), |v| self.stats_filter.metric(v)),
                     format!("{miss}{count}"),
-                    distribution,
+                    String::new(),
                 ],
                 detail: false,
+                lamps,
             });
             if self.expanded.as_deref() == Some(level.level.as_str()) {
                 for chart in level.charts {
@@ -1698,6 +1700,7 @@ impl Dashboard {
                             lang.text(lamp).to_owned(),
                         ],
                         detail: true,
+                        lamps: Vec::new(),
                     });
                 }
             }

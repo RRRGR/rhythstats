@@ -25,9 +25,17 @@ pub struct ImageRow {
 }
 
 #[derive(Serialize)]
+pub struct StatsLamp {
+    pub label: String,
+    pub count: usize,
+    pub color: u32,
+}
+
+#[derive(Serialize)]
 pub struct StatsImageRow {
     pub cells: Vec<String>,
     pub detail: bool,
+    pub lamps: Vec<StatsLamp>,
 }
 
 #[derive(Serialize)]
