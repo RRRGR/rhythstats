@@ -13,8 +13,9 @@ use crate::{
 };
 use chrono::{Days, NaiveDate};
 use gpui::{
-    div, prelude::*, px, relative, rgb, size, App, Application, Bounds, Context, Div,
-    PathPromptOptions, Stateful, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    canvas, div, point, prelude::*, px, relative, rgb, size, Animation, AnimationExt, App,
+    Application, Bounds, Context, Div, PathBuilder, PathPromptOptions, Stateful, TitlebarOptions,
+    Window, WindowBounds, WindowOptions,
 };
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -211,7 +212,7 @@ impl Dashboard {
                         self.saved.clone_from(config);
                     }
                     self.data = data;
-                    self.loading = false;
+                    self.loading = self.data.loading;
                     received = true;
                 }
                 Err(TryRecvError::Empty) => break,
@@ -322,16 +323,30 @@ impl Dashboard {
         } else {
             "プレーを検出中"
         };
-        side.child(div().flex_1())
-            .child(muted(self.t(status)).px_2())
-            .child(
-                button("refresh", 0, self.t("再読み込み"), false).on_click(cx.listener(
-                    |state, _, _, cx| {
-                        state.loading = state.commands.send(Command::Refresh).is_ok();
-                        cx.notify();
-                    },
-                )),
-            )
+        let status = row()
+            .px_2()
+            .gap_2()
+            .when(self.loading, |row| {
+                row.child(self.spinner("sidebar-spinner"))
+            })
+            .child(muted(self.t(status)));
+        side.child(div().flex_1()).child(status).child(
+            button("refresh", 0, self.t("再読み込み"), false).on_click(cx.listener(
+                |state, _, _, cx| {
+                    state.loading = state.commands.send(Command::Refresh).is_ok();
+                    cx.notify();
+                },
+            )),
+        )
+    }
+
+    fn spinner(&self, id: &'static str) -> impl IntoElement {
+        let color = ACCENT.color();
+        spinner_canvas(0., color).with_animation(
+            id,
+            Animation::new(Duration::from_millis(900)).repeat(),
+            move |_, progress| spinner_canvas(progress, color),
+        )
     }
 
     fn filters(&self, statistics: bool, cx: &mut Context<Self>) -> Div {
@@ -1038,11 +1053,16 @@ impl Dashboard {
         cx: &mut Context<Self>,
     ) -> Div {
         if plays.is_empty() {
-            return panel().p_5().child(muted(self.t(if self.loading {
-                "ゲームの記録を読み込んでいます。"
-            } else {
-                "該当するプレー・記録更新はありません。"
-            })));
+            return panel().p_5().child(
+                row()
+                    .gap_2()
+                    .when(self.loading, |row| row.child(self.spinner("list-spinner")))
+                    .child(muted(self.t(if self.loading {
+                        "ゲームの記録を読み込んでいます。"
+                    } else {
+                        "該当するプレー・記録更新はありません。"
+                    }))),
+            );
         }
         let pages = plays.len().div_ceil(PAGE_SIZE);
         let page = self.page.min(pages - 1);
@@ -2664,6 +2684,33 @@ fn play_cells(
             miss_change,
         ),
     ]
+}
+
+fn spinner_canvas(progress: f32, color: gpui::Rgba) -> gpui::Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _| {
+            let center = bounds.center();
+            let mut path = PathBuilder::stroke(px(2.));
+            for step in 0..=24 {
+                let angle = (progress + step as f32 / 32.) * std::f32::consts::TAU;
+                let position = point(
+                    center.x + px(angle.cos() * 5.),
+                    center.y + px(angle.sin() * 5.),
+                );
+                if step == 0 {
+                    path.move_to(position);
+                } else {
+                    path.line_to(position);
+                }
+            }
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color);
+            }
+        },
+    )
+    .w(px(14.))
+    .h(px(14.))
 }
 
 fn row() -> Div {
