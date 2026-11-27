@@ -494,6 +494,17 @@ pub fn daily_updates_for_dates<'a>(
     updates_for_range(data, &ReviewRange::Dates(dates.clone()), include_first)
 }
 
+fn ksm_saved_charts<'a>(data: &[&'a Play]) -> BTreeSet<&'a str> {
+    data.iter()
+        .filter(|play| {
+            play.source == Source::Ksm
+                && play.kind == Kind::Snapshot
+                && (play.score.is_some() || play.lamp.is_some())
+        })
+        .map(|play| play.chart.as_str())
+        .collect()
+}
+
 pub fn updates_for_range<'a>(
     data: &[&'a Play],
     range: &ReviewRange,
@@ -507,6 +518,7 @@ pub fn updates_for_range<'a>(
         seen: bool,
     }
 
+    let ksm_saved = ksm_saved_charts(data);
     let mut records = data
         .iter()
         .copied()
@@ -557,7 +569,14 @@ pub fn updates_for_range<'a>(
             (best.misses.is_some_and(|old| new < old) || first).then_some((best.misses, new))
         });
         best.seen = true;
+        // Today's undated best cannot establish what an older attempt improved.
+        // Observed changes to .ksc already have their own dated update records.
+        let unanchored_ksm = play.source == Source::Ksm
+            && play.kind == Kind::Attempt
+            && play.previous_best.is_none()
+            && ksm_saved.contains(play.chart.as_str());
         if range.contains_day(at, day)
+            && !unanchored_ksm
             && (score_update.is_some() || lamp_update.is_some() || miss_update.is_some())
         {
             updates.push(DailyUpdate {
@@ -595,6 +614,7 @@ pub fn summarize_range(data: &[&Play], range: &ReviewRange) -> Review {
     let mut improved_scores = BTreeSet::new();
     let mut improved_lamps = BTreeSet::new();
     let mut review = Review::default();
+    let ksm_saved = ksm_saved_charts(data);
     for play in data {
         let Some((at, day)) = play
             .at
@@ -607,7 +627,20 @@ pub fn summarize_range(data: &[&Play], range: &ReviewRange) -> Review {
         }
         let chart = (play.source, play.chart.as_str());
         let records = if range.contains_day(at, day) {
-            if let Some(prior) = &play.previous_best {
+            if play.source == Source::Ksm && play.kind == Kind::Attempt {
+                let known = match &play.previous_best {
+                    Some(best) => best.score.is_some() || best.lamp.is_some(),
+                    None => ksm_saved.contains(play.chart.as_str()),
+                };
+                if known {
+                    known_charts.insert(chart);
+                }
+            }
+            if let Some(prior) = play
+                .previous_best
+                .as_ref()
+                .filter(|_| play.source != Source::Ksm)
+            {
                 if play
                     .metric()
                     .zip(prior.score)
@@ -643,6 +676,9 @@ pub fn summarize_range(data: &[&Play], range: &ReviewRange) -> Review {
         } else {
             continue;
         };
+        if play.source == Source::Ksm {
+            continue;
+        }
         let key = (chart, play.variant.as_str());
         let best = records.entry(key).or_default();
         if let Some(metric) = play.metric() {
@@ -658,6 +694,20 @@ pub fn summarize_range(data: &[&Play], range: &ReviewRange) -> Review {
             if matches!((old.1, value.1), (Some(a), Some(b)) if b > a) {
                 improved_lamps.insert(key.0);
             }
+        }
+    }
+    let ksm: Vec<_> = data
+        .iter()
+        .copied()
+        .filter(|play| play.source == Source::Ksm)
+        .collect();
+    for update in updates_for_range(&ksm, range, false) {
+        let chart = (Source::Ksm, update.play.chart.as_str());
+        if update.score.is_some() {
+            improved_scores.insert(chart);
+        }
+        if update.lamp.is_some() {
+            improved_lamps.insert(chart);
         }
     }
     review.new_charts = charts_played.difference(&known_charts).count();

@@ -57,8 +57,9 @@ impl Tracker {
         }
         if let Some(result) = ksm_result::parse(&data) {
             self.absent_polls = 0;
-            if self.new_result(&result) {
-                self.pending = Some(to_play(result, charts, at.timestamp_micros()));
+            let play = to_play(result, charts, at.timestamp_micros());
+            if self.new_result(&play.title, &play.mode, &play.level) {
+                self.pending = Some(play);
             }
         } else if !ksm_result::is_result(&data) {
             self.next_chart = None;
@@ -72,12 +73,8 @@ impl Tracker {
         Ok(())
     }
 
-    fn new_result(&mut self, result: &ksm_result::ResultFrame) -> bool {
-        let chart = (
-            normalized(&result.title),
-            result.mode.clone(),
-            result.level.clone(),
-        );
+    fn new_result(&mut self, title: &str, mode: &str, level: &str) -> bool {
+        let chart = (normalized(title), mode.to_owned(), level.to_owned());
         if let Some(last) = &self.last_chart {
             let same_chart = last.0 == chart.0
                 && last.2 == chart.2
@@ -102,28 +99,90 @@ fn normalized(text: &str) -> String {
     text.to_lowercase().split_whitespace().collect()
 }
 
-fn to_play(result: ksm_result::ResultFrame, charts: &[Chart], micros: i64) -> Play {
-    let title_key = normalized(&result.title);
-    let native_key = result.native_title.as_deref().map(normalized);
-    let matches = |chart: &&Chart| {
+// Only correct a single OCR error in a reasonably long title.
+fn one_edit_apart(left: &str, right: &str) -> bool {
+    let left: Vec<char> = left.chars().collect();
+    let right: Vec<char> = right.chars().collect();
+    if left.len().min(right.len()) < 8 || left.len().abs_diff(right.len()) > 1 {
+        return false;
+    }
+    let (mut i, mut j, mut edits) = (0, 0, 0);
+    while i < left.len() && j < right.len() {
+        if left[i] == right[j] {
+            i += 1;
+            j += 1;
+        } else {
+            edits += 1;
+            if edits > 1 {
+                return false;
+            }
+            if left.len() >= right.len() {
+                i += 1;
+            }
+            if right.len() >= left.len() {
+                j += 1;
+            }
+        }
+    }
+    edits + usize::from(i < left.len() || j < right.len()) == 1
+}
+
+pub(crate) fn match_chart<'a>(
+    title: &str,
+    alternate_title: Option<&str>,
+    mode: &str,
+    level: &str,
+    charts: &'a [Chart],
+) -> Option<&'a Chart> {
+    let title = normalized(title);
+    let alternate_title = alternate_title.map(normalized);
+    let eligible = |chart: &&Chart| {
         chart.source == Source::Ksm
             && chart.table.is_empty()
-            && chart.level == result.level
+            && chart.level == level
             && !chart
                 .id
                 .strip_prefix("ksm:file:")
                 .is_some_and(|file| super::ksm::auxiliary_base(Path::new(file)).is_some())
-            && (chart.mode.eq_ignore_ascii_case(&result.mode)
-                || (result.mode.is_empty() && !result.level.is_empty()))
-            && {
-                let title = normalized(&chart.title);
-                title == title_key || native_key.as_ref() == Some(&title)
-            }
+            && (chart.mode.eq_ignore_ascii_case(mode) || (mode.is_empty() && !level.is_empty()))
     };
-    let mut candidates = charts.iter().filter(matches);
-    let chart = candidates
-        .next()
-        .filter(|first| candidates.all(|other| other.id == first.id));
+    let unique = |fuzzy: bool| {
+        let mut candidates = charts.iter().filter(eligible).filter(|chart| {
+            let candidate = normalized(&chart.title);
+            let matches = |query: &str| {
+                if fuzzy {
+                    one_edit_apart(query, &candidate)
+                } else {
+                    query == candidate
+                }
+            };
+            matches(&title) || alternate_title.as_deref().is_some_and(matches)
+        });
+        candidates
+            .next()
+            .filter(|first| candidates.all(|other| other.id == first.id))
+    };
+    // Ambiguous exact matches must not fall through to a fuzzy match.
+    let has_exact = charts.iter().filter(eligible).any(|chart| {
+        let candidate = normalized(&chart.title);
+        candidate == title || alternate_title.as_ref() == Some(&candidate)
+    });
+    if has_exact {
+        unique(false)
+    } else {
+        unique(true)
+    }
+}
+
+fn to_play(result: ksm_result::ResultFrame, charts: &[Chart], micros: i64) -> Play {
+    let title_key = normalized(&result.title);
+    let chart = match_chart(
+        &result.title,
+        result.native_title.as_deref(),
+        &result.mode,
+        &result.level,
+        charts,
+    );
     Play {
         previous_best: None,
         source: Source::Ksm,
@@ -160,6 +219,54 @@ fn to_play(result: ksm_result::ResultFrame, charts: &[Chart], micros: i64) -> Pl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn chart(id: &str, title: &str) -> Chart {
+        Chart {
+            source: Source::Ksm,
+            id: id.into(),
+            title: title.into(),
+            artist: String::new(),
+            mode: "infinite".into(),
+            level: "18".into(),
+            table: String::new(),
+            symbol: String::new(),
+        }
+    }
+
+    #[test]
+    fn corrects_unambiguous_ocr_title_but_not_a_different_arrangement() {
+        let charts = [
+            chart("original", "Ethereal Ray[IDMSP]"),
+            chart("modern", "Ethereal Ray[modern]"),
+        ];
+        assert_eq!(
+            match_chart("Ethereal RayCIDMSP]", None, "infinite", "18", &charts)
+                .map(|c| c.id.as_str()),
+            Some("original")
+        );
+        assert_eq!(
+            match_chart("Ethereal Ray[modern]", None, "infinite", "18", &charts)
+                .map(|c| c.id.as_str()),
+            Some("modern")
+        );
+    }
+
+    #[test]
+    fn fuzzy_matching_requires_a_unique_eligible_chart() {
+        let charts = [chart("one", "Long title A"), chart("two", "Long title B")];
+        assert!(match_chart("Long title C", None, "infinite", "18", &charts).is_none());
+        assert_eq!(
+            match_chart("Long title A", None, "infinite", "18", &charts).map(|c| c.id.as_str()),
+            Some("one")
+        );
+        assert!(match_chart("Long title C", None, "infinite", "19", &charts).is_none());
+        assert!(match_chart("Long title C", None, "exhaust", "18", &charts).is_none());
+        assert_eq!(
+            match_chart("unrelated", Some("Long title A"), "infinite", "18", &charts)
+                .map(|c| c.id.as_str()),
+            Some("one")
+        );
+    }
 
     #[test]
     fn records_result_with_unreadable_badge_against_the_playable_chart() -> Result<()> {
@@ -204,22 +311,32 @@ mod tests {
     #[test]
     fn requires_stable_new_chart_when_intermediate_screen_was_missed() {
         let mut tracker = Tracker::default();
-        let mut frame = ksm_result::ResultFrame {
-            title: "One".into(),
+        assert!(tracker.new_result("One", "infinite", "19"));
+        assert!(!tracker.new_result("One", "infinite", "19"));
+        assert!(!tracker.new_result("Two", "infinite", "19"));
+        assert!(tracker.new_result("Two", "infinite", "19"));
+        assert!(!tracker.new_result("Two", "infinite", "19"));
+    }
+
+    #[test]
+    fn changing_ocr_reading_does_not_duplicate_the_result() {
+        let charts = [chart("original", "Ethereal Ray[IDMSP]")];
+        let mut tracker = Tracker::default();
+        let frame = |title: &str| ksm_result::ResultFrame {
+            title: title.into(),
             native_title: None,
             artist: String::new(),
             mode: "infinite".into(),
-            level: "19".into(),
+            level: "18".into(),
             score: 1,
             lamp: None,
             misses: None,
             total_notes: None,
         };
-        assert!(tracker.new_result(&frame));
-        assert!(!tracker.new_result(&frame));
-        frame.title = "Two".into();
-        assert!(!tracker.new_result(&frame));
-        assert!(tracker.new_result(&frame));
-        assert!(!tracker.new_result(&frame));
+        let first = to_play(frame("Ethereal RayCIDMSP]"), &charts, 1);
+        let next = to_play(frame("Ethereal Ray[IDMSP]"), &charts, 2);
+        assert!(tracker.new_result(&first.title, &first.mode, &first.level));
+        assert!(!tracker.new_result(&next.title, &next.mode, &next.level));
+        assert!(!tracker.new_result(&next.title, &next.mode, &next.level));
     }
 }

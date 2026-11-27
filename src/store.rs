@@ -1,4 +1,4 @@
-use crate::model::{Chart, Import, Kind, Play, Source};
+use crate::model::{Chart, Import, Kind, Play, PreviousBest, Source};
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use std::{
@@ -31,10 +31,14 @@ impl Store {
     }
 
     pub fn load(&self, scope: &str) -> Result<(Vec<Play>, Vec<Chart>)> {
-        Ok((
-            read_json(&self.0, "SELECT data FROM records WHERE scope = ?1", scope)?,
-            read_json(&self.0, "SELECT data FROM charts WHERE scope = ?1", scope)?,
-        ))
+        let mut plays: Vec<Play> =
+            read_json(&self.0, "SELECT data FROM records WHERE scope = ?1", scope)?;
+        let charts: Vec<Chart> =
+            read_json(&self.0, "SELECT data FROM charts WHERE scope = ?1", scope)?;
+        for play in &mut plays {
+            resolve_ksm_attempt(play, &charts);
+        }
+        Ok((plays, charts))
     }
 
     pub fn player_activity(&self, scope: &str) -> Result<Option<crate::activity::GameActivity>> {
@@ -71,7 +75,38 @@ impl Store {
 
     pub fn record_attempt(&mut self, scope: &str, play: &Play) -> Result<bool> {
         let tx = self.0.transaction()?;
-        let changed = merge_records(&tx, scope, std::slice::from_ref(play), 0, false)?;
+        let mut play = play.clone();
+        if play.source == Source::Ksm && !play.chart.starts_with("ksm:result:") {
+            let mut query = tx.prepare_cached(
+                "SELECT data FROM records WHERE scope = ?1
+                 AND json_extract(data, '$.chart') = ?2
+                 AND json_extract(data, '$.kind') = 'Snapshot'",
+            )?;
+            let rows =
+                query.query_map(params![scope, play.chart], |row| row.get::<_, String>(0))?;
+            let mut best = PreviousBest {
+                score: None,
+                lamp: None,
+            };
+            for row in rows {
+                let snapshot: Play = serde_json::from_str(&row?)?;
+                if let Some(score) = snapshot.metric().filter(|score| score.is_finite()) {
+                    best.score = Some(best.score.map_or(score, |old| old.max(score)));
+                }
+                if let Some(lamp) = snapshot.lamp {
+                    if best.lamp.as_ref().is_none_or(|old| lamp.rank > old.rank) {
+                        best.lamp = Some(lamp);
+                    }
+                }
+            }
+            if best.score.is_some() || best.lamp.is_some() {
+                play.previous_best = Some(best);
+            }
+        }
+        let changed = tx.execute(
+            "INSERT OR IGNORE INTO records (scope, id, data) VALUES (?1, ?2, ?3)",
+            params![scope, play.id, serde_json::to_string(&play)?],
+        )? > 0;
         tx.commit()?;
         Ok(changed)
     }
@@ -119,6 +154,25 @@ impl Store {
         }
         tx.commit()?;
         Ok(migrated || records_changed || charts_changed || activity_changed)
+    }
+}
+
+fn resolve_ksm_attempt(play: &mut Play, charts: &[Chart]) {
+    if play.source != Source::Ksm
+        || play.kind != Kind::Attempt
+        || !play.chart.starts_with("ksm:result:")
+    {
+        return;
+    }
+    if let Some(chart) =
+        crate::sources::ksm_capture::match_chart(&play.title, None, &play.mode, &play.level, charts)
+    {
+        play.chart.clone_from(&chart.id);
+        play.title.clone_from(&chart.title);
+        play.mode.clone_from(&chart.mode);
+        if !chart.artist.is_empty() {
+            play.artist.clone_from(&chart.artist);
+        }
     }
 }
 
@@ -389,6 +443,87 @@ fn read_json<T: serde::de::DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ksm_resolves_saved_ocr_attempt_and_uses_existing_best() -> Result<()> {
+        let mut store = Store::open(Path::new(":memory:"))?;
+        let snapshot: Play = serde_json::from_value(serde_json::json!({
+            "source": "Ksm", "id": "score", "chart": "ksm:online:idmsp",
+            "title": "Ethereal Ray[IDMSP]", "artist": "", "mode": "infinite", "level": "19",
+            "variant": "normal", "at": null, "score": 9717926,
+            "lamp": {"rank": 3, "name": "Clear"}, "kind": "Snapshot"
+        }))?;
+        let mut legacy = snapshot.clone();
+        legacy.id = "ksm-live:1".into();
+        legacy.chart = "ksm:result:etherealraycidmsp]::19".into();
+        legacy.title = "Ethereal RayCIDMSP]".into();
+        legacy.mode.clear();
+        legacy.variant.clear();
+        legacy.at = Some(1);
+        legacy.score = Some(8974799);
+        legacy.lamp = Some(crate::model::Lamp {
+            rank: 1,
+            name: "Failed".into(),
+        });
+        legacy.kind = Kind::Attempt;
+        let chart = Chart {
+            source: Source::Ksm,
+            id: snapshot.chart.clone(),
+            title: snapshot.title.clone(),
+            artist: String::new(),
+            mode: snapshot.mode.clone(),
+            level: snapshot.level.clone(),
+            table: String::new(),
+            symbol: String::new(),
+        };
+        let table = Chart {
+            table: "OS/US v5".into(),
+            level: "os0".into(),
+            ..chart.clone()
+        };
+        store.merge(
+            "ksm",
+            Source::Ksm,
+            &Import {
+                plays: vec![snapshot.clone(), legacy],
+                charts: vec![chart, table],
+                ..Import::default()
+            },
+            0,
+            false,
+        )?;
+
+        let (plays, charts) = store.load("ksm")?;
+        let mut attempt = plays
+            .iter()
+            .find(|play| play.kind == Kind::Attempt)
+            .unwrap()
+            .clone();
+        assert_eq!(attempt.chart, snapshot.chart);
+        assert_eq!(attempt.title, snapshot.title);
+        assert_eq!(attempt.mode, snapshot.mode);
+        assert!(charts
+            .iter()
+            .any(|chart| chart.id == attempt.chart && chart.level == "os0"));
+        let day = crate::model::japan_time(1).unwrap().date_naive();
+        let refs = plays.iter().collect::<Vec<_>>();
+        assert!(crate::model::daily_updates(&refs, day, true).is_empty());
+        assert_eq!(crate::model::summarize(&refs, day).new_charts, 0);
+
+        attempt.id = "ksm-live:2".into();
+        attempt.at = Some(2);
+        assert!(store.record_attempt("ksm", &attempt)?);
+        assert!(!store.record_attempt("ksm", &attempt)?);
+        let (plays, _) = store.load("ksm")?;
+        let captured = plays.iter().find(|play| play.id == attempt.id).unwrap();
+        let best = captured.previous_best.as_ref().unwrap();
+        assert_eq!(best.score, Some(9717926.0));
+        assert_eq!(best.lamp.as_ref().unwrap().rank, 3);
+        let refs = plays.iter().collect::<Vec<_>>();
+        assert!(crate::model::daily_updates(&refs, day, true).is_empty());
+        assert_eq!(crate::model::summarize(&refs, day).score_improvements, 0);
+        Ok(())
+    }
 
     #[test]
     fn ksm_offline_retains_legacy_then_migrates_matching_records() -> Result<()> {
