@@ -9,7 +9,6 @@ use std::{
     collections::{HashMap, HashSet},
     path::Path,
 };
-use url::Url;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct Entry {
@@ -25,6 +24,23 @@ struct Table {
     name: String,
     symbol: String,
     entries: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TableAddress {
+    primary: String,
+    alternate: Option<String>,
+    saved_in_bmz: bool,
+}
+
+impl From<String> for TableAddress {
+    fn from(primary: String) -> Self {
+        Self {
+            primary,
+            alternate: None,
+            saved_in_bmz: false,
+        }
+    }
 }
 
 fn cache_key(source: Source, root: &Path) -> String {
@@ -63,31 +79,44 @@ fn discover_beatoraja(root: &Path) -> Result<Vec<String>> {
     Err(anyhow!("no readable tableURL configuration"))
 }
 
-fn discover_bmz(root: &Path) -> Result<Vec<String>> {
+fn discover_bmz(root: &Path) -> Result<Vec<TableAddress>> {
     let db = super::super::open_sqlite(&root.join("library.db"))?;
     bmz_urls(&db)
 }
 
-fn bmz_urls(db: &rusqlite::Connection) -> Result<Vec<String>> {
-    let columns: Vec<_> = ["head_url", "source_url", "url"]
-        .into_iter()
-        .filter(|name| super::column(&db, "difficulty_tables", name).is_ok_and(|c| c != "NULL"))
-        .map(|name| format!("NULLIF({name}, '')"))
-        .collect();
-    if columns.is_empty() {
-        return Err(anyhow!("difficulty table URL column missing"));
-    }
-    let expression = if columns.len() == 1 {
-        columns[0].clone()
-    } else {
-        format!("COALESCE({})", columns.join(", "))
-    };
+fn bmz_urls(db: &rusqlite::Connection) -> Result<Vec<TableAddress>> {
+    let source = super::column(db, "difficulty_tables", "source_url")?;
+    let header = super::column(db, "difficulty_tables", "head_url")?;
+    let legacy = super::column(db, "difficulty_tables", "url")?;
     let mut query = db.prepare(&format!(
-        "SELECT {expression} FROM difficulty_tables WHERE {expression} IS NOT NULL"
+        "SELECT {source}, {header}, {legacy}, EXISTS(
+            SELECT 1 FROM difficulty_table_entries WHERE table_id = difficulty_tables.id
+        ) FROM difficulty_tables"
     ))?;
-    let urls = query
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut urls = Vec::new();
+    let rows = query.query_map([], |r| {
+        Ok((
+            r.get::<_, Option<String>>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, Option<String>>(2)?,
+            r.get::<_, bool>(3)?,
+        ))
+    })?;
+    for row in rows {
+        let (source, header, legacy, saved_in_bmz) = row?;
+        let mut urls_for_table = [source, legacy, header]
+            .into_iter()
+            .flatten()
+            .filter(|url| !url.trim().is_empty());
+        if let Some(primary) = urls_for_table.next() {
+            let alternate = urls_for_table.find(|url| url != &primary);
+            urls.push(TableAddress {
+                primary,
+                alternate,
+                saved_in_bmz,
+            });
+        }
+    }
     Ok(urls)
 }
 
@@ -173,74 +202,104 @@ fn load_table(address: &str) -> Result<Table> {
 
 pub fn refresh_tables(config: &Config) -> Vec<String> {
     let mut errors = Vec::new();
-    for (source, root) in [
-        (Source::Bmz, &config.bmz),
-        (Source::Beatoraja, &config.beatoraja),
-    ] {
-        if root.as_os_str().is_empty() {
-            continue;
-        }
-        let root = if source == Source::Bmz {
-            bmz_root(root)
-        } else {
-            root.clone()
-        };
-        let discovered = if source == Source::Bmz {
-            discover_bmz(&root)
-        } else {
-            discover_beatoraja(&root)
-        };
-        let mut urls = match discovered {
-            Ok(urls) => urls,
-            Err(error) => {
-                errors.push(format!("{}: {error:#}", root.display()));
-                continue;
+    let beatoraja = (!config.beatoraja.as_os_str().is_empty())
+        .then(|| cache_key(Source::Beatoraja, &config.beatoraja));
+    if !config.bmz.as_os_str().is_empty() {
+        let root = bmz_root(&config.bmz);
+        let bmz = cache_key(Source::Bmz, &root);
+        match discover_bmz(&root) {
+            Ok(urls) if !urls.is_empty() => {
+                // BMZ's registered locations take precedence for the shared BMS view.
+                let keys: Vec<_> = std::iter::once(bmz).chain(beatoraja).collect();
+                return refresh_registered(urls, &keys);
             }
-        };
-        if urls.is_empty() {
-            urls.extend([
-                "https://stellabms.xyz/sl/table.html".into(),
-                "https://stellabms.xyz/st/table.html".into(),
-            ]);
+            Ok(_) => errors.extend(refresh_registered(default_urls(), &[bmz])),
+            Err(error) => errors.push(format!("BMZ Player: {error:#}")),
         }
-        urls.sort();
-        urls.dedup();
-        let key = cache_key(source, &root);
-        let mut cached: HashMap<String, Table> =
-            super::super::table_download::read_cache(&key).unwrap_or_default();
-        cached.retain(|url, _| urls.binary_search(url).is_ok());
-        for group in urls.chunks(4) {
-            let results = std::thread::scope(|scope| {
-                let jobs: Vec<_> = group
-                    .iter()
-                    .map(|url| {
-                        scope.spawn(move || {
-                            let parsed = Url::parse(url)?;
-                            if !matches!(parsed.scheme(), "http" | "https") {
-                                return Err(anyhow!("HTTP(S) URL required"));
-                            }
-                            load_table(url)
-                        })
-                    })
-                    .collect();
-                jobs.into_iter()
-                    .map(|job| {
-                        job.join()
-                            .unwrap_or_else(|_| Err(anyhow!("table fetch thread failed")))
-                    })
-                    .collect::<Vec<_>>()
-            });
-            for (url, result) in group.iter().zip(results) {
-                match result {
-                    Ok(table) => {
-                        cached.insert(url.clone(), table);
-                    }
-                    Err(e) => errors.push(format!("{url}: {e:#}")),
+    }
+    if let Some(key) = beatoraja {
+        match discover_beatoraja(&config.beatoraja) {
+            Ok(urls) if !urls.is_empty() => {
+                errors.extend(refresh_registered(
+                    urls.into_iter().map(TableAddress::from).collect(),
+                    &[key],
+                ));
+            }
+            Ok(_) => errors.extend(refresh_registered(default_urls(), &[key])),
+            Err(error) => errors.push(format!("beatoraja: {error:#}")),
+        }
+    }
+    errors
+}
+
+fn default_urls() -> Vec<TableAddress> {
+    [
+        "https://stellabms.xyz/sl/table.html",
+        "https://stellabms.xyz/st/table.html",
+    ]
+    .into_iter()
+    .map(|url| TableAddress::from(url.to_owned()))
+    .collect()
+}
+
+fn load_registered(address: &TableAddress, load: impl Fn(&str) -> Result<Table>) -> Result<Table> {
+    load(&address.primary).or_else(|error| match &address.alternate {
+        Some(url) => {
+            load(url).with_context(|| format!("{url} (also tried registered URL: {error:#})"))
+        }
+        None => Err(error),
+    })
+}
+
+fn refresh_registered(mut urls: Vec<TableAddress>, keys: &[String]) -> Vec<String> {
+    let mut errors = Vec::new();
+    urls.sort_by(|left, right| left.primary.cmp(&right.primary));
+    urls.dedup_by(|left, right| left.primary == right.primary);
+    let previous: Vec<HashMap<String, Table>> = keys
+        .iter()
+        .filter_map(|key| super::super::table_download::read_cache(key))
+        .collect();
+    let mut cached: HashMap<String, Table> = urls
+        .iter()
+        .filter_map(|address| {
+            previous
+                .iter()
+                .find_map(|entries| {
+                    entries
+                        .get(&address.primary)
+                        .or_else(|| entries.get(address.alternate.as_ref()?))
+                })
+                .map(|table| (address.primary.clone(), table.clone()))
+        })
+        .collect();
+    for group in urls.chunks(4) {
+        let results = std::thread::scope(|scope| {
+            let jobs: Vec<_> = group
+                .iter()
+                .map(|address| scope.spawn(|| load_registered(address, load_table)))
+                .collect();
+            jobs.into_iter()
+                .map(|job| {
+                    job.join()
+                        .unwrap_or_else(|_| Err(anyhow!("table fetch thread failed")))
+                })
+                .collect::<Vec<_>>()
+        });
+        for (address, result) in group.iter().zip(results) {
+            match result {
+                Ok(table) => {
+                    cached.insert(address.primary.clone(), table);
                 }
+                Err(error) if !address.saved_in_bmz && !cached.contains_key(&address.primary) => {
+                    errors.push(format!("{}: {error:#}", address.primary));
+                }
+                Err(_) => {}
             }
         }
-        if let Err(e) = super::super::table_download::write_cache(&key, &cached) {
-            errors.push(format!("{key}: {e:#}"));
+    }
+    for key in keys {
+        if let Err(error) = super::super::table_download::write_cache(key, &cached) {
+            errors.push(format!("{key}: {error:#}"));
         }
     }
     errors
@@ -305,10 +364,50 @@ mod tests {
     #[test]
     fn discovers_bmz_head_and_source_urls() -> Result<()> {
         let db = rusqlite::Connection::open_in_memory()?;
-        db.execute_batch("CREATE TABLE difficulty_tables (source_url TEXT NOT NULL, head_url TEXT NOT NULL); INSERT INTO difficulty_tables VALUES ('https://example.test/page', 'https://example.test/head'); INSERT INTO difficulty_tables VALUES ('https://example.test/other', '');")?;
+        db.execute_batch(
+            "CREATE TABLE difficulty_tables (id INTEGER, source_url TEXT, head_url TEXT);
+             CREATE TABLE difficulty_table_entries (table_id INTEGER);
+             INSERT INTO difficulty_tables VALUES (1, 'https://example.test/page', 'https://example.test/head');
+             INSERT INTO difficulty_tables VALUES (2, NULL, 'https://example.test/other');
+             INSERT INTO difficulty_table_entries VALUES (1);",
+        )?;
         assert_eq!(
             bmz_urls(&db)?,
-            vec!["https://example.test/head", "https://example.test/other"]
+            vec![
+                TableAddress {
+                    primary: "https://example.test/page".into(),
+                    alternate: Some("https://example.test/head".into()),
+                    saved_in_bmz: true,
+                },
+                TableAddress::from("https://example.test/other".to_owned()),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn saved_header_is_only_used_when_registered_url_fails() -> Result<()> {
+        let address = TableAddress {
+            primary: "https://example.test/page".into(),
+            alternate: Some("https://example.test/head".into()),
+            saved_in_bmz: true,
+        };
+        let visits = std::cell::RefCell::new(Vec::new());
+        let load = |url: &str| {
+            visits.borrow_mut().push(url.to_owned());
+            if url == address.primary {
+                return Err(anyhow!("HTTP 404"));
+            }
+            Ok(Table {
+                name: "Table".into(),
+                symbol: String::new(),
+                entries: Vec::new(),
+            })
+        };
+        assert_eq!(load_registered(&address, load)?.name, "Table");
+        assert_eq!(
+            *visits.borrow(),
+            [address.primary, address.alternate.unwrap()]
         );
         Ok(())
     }

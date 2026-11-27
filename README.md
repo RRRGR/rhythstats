@@ -74,7 +74,7 @@ ZIP を書き込み可能なフォルダーに展開し、`rhythstats.exe` を�
 
 ミス率は `ミス数 ÷ 総ノーツ数 × 100` です。譜面ごとに確認できる最小の割合を取り、対象譜面の割合を同じ重みで平均します。ミス数には BMS の BP と DJMAX の結果画面の BREAK を使います。DJMAX でミスがある記録は、総ノーツ数を判定内訳から確認できた場合に集計します。KSM は、ミスゼロを確認できるフルコンボとパーフェクトの記録を対象にします。
 
-BMS は BMZ Player や beatoraja／LR2oraja に登録された表の URL を読み、プレイヤーを設定したとき、起動時、「再読み込み」時に配布元から難易度表を取得します。プレイヤーの設定を読み取れて登録済みの URL がない場合は、Satellite と Stella を取得します。最後に取得できた表と、プレイヤーが保存している表はオフラインでも利用できます。 [Satellite](https://stellabms.xyz/sl/table.html) · [Stella](https://stellabms.xyz/st/table.html) · [NEW GENERATION](https://rattoto10.jounin.jp/)
+BMS はプレイヤーを設定したとき、起動時、「再読み込み」時に、BMZ Player に登録された URL から難易度表を取得します。BMZ Player の登録がない場合は beatoraja／LR2oraja の登録 URL を使い、取得できる登録がない場合は Satellite と Stella を利用します。最後に取得できた表と、各プレイヤーが保存している表はオフラインでも利用できます。 [Satellite](https://stellabms.xyz/sl/table.html) · [Stella](https://stellabms.xyz/st/table.html) · [NEW GENERATION](https://rattoto10.jounin.jp/)
 
 K-Shoot MANIA の OS/US v5 難易度表は、ゲームを設定したとき、起動時、「再読み込み」時に公開スプレッドシートから取得します。最後に取得できた表はオフラインでも利用できます。初回取得前や、同名の差分を特定できない場合はゲーム内難易度で確認できます。難易度表の取得時に、プレー履歴やスコアを送信する処理はありません。 [発狂KSM OS/US 難易度表](https://docs.google.com/spreadsheets/d/13KWwfk0_gyNdVad-8Bhy7F1r2mYRSykh9vC0qx6fSkM/edit#gid=144278610)
 
