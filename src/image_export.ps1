@@ -141,7 +141,11 @@ foreach ($r in $data.rows) {
         $lastSection = $r.section
     }
     $g.DrawLine($line, 24, $y, 1176, $y)
-    Draw $r.time $small $muted 24 ($y+8) 65 22
+    $timeY = $y + 8
+    foreach ($part in ($r.time -split "`n")) {
+        Draw $part $small $muted 24 $timeY 65 22
+        $timeY += 20
+    }
     Draw $r.game $small $muted 90 ($y+8) 150 40
     Draw $r.level $small $muted 250 ($y+8) 94 22
     Draw $r.keys $small $muted 347 ($y+8) 62 22

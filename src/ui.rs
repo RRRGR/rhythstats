@@ -3,8 +3,8 @@ use crate::{
     i18n::Language,
     image_export::{self, ImageData, ImageRow, StatsImageRow, StatsLamp},
     model::{
-        daily_updates, daily_updates_for_dates, japan_time, summarize, today, BmzInput, BmzRule,
-        Chart, Config, DailyUpdate, Kind, Play, SdvxMode, Source, StatsGame,
+        japan_time, suggest_sessions, summarize_range, today, updates_for_range, BmzInput, BmzRule,
+        Chart, Config, DailyUpdate, Kind, Play, ReviewRange, SdvxMode, Source, StatsGame,
     },
     sdvx_reports, startup,
     stats::{self, BmzFilter, Filter},
@@ -97,6 +97,7 @@ struct Dashboard {
     last_input_display: Option<(u64, Option<String>, Option<String>, NaiveDate)>,
     tab: Tab,
     date: NaiveDate,
+    review_session: Option<(i64, i64)>,
     filter: Filter,
     stats_filter: Filter,
     bmz_stats: BmzFilter,
@@ -167,6 +168,7 @@ impl Dashboard {
             last_input_display: None,
             tab: Tab::Review,
             date: today(),
+            review_session: None,
             filter: Filter::All,
             stats_filter,
             bmz_stats,
@@ -252,6 +254,7 @@ impl Dashboard {
         if review {
             self.tab = Tab::Review;
             self.date = today();
+            self.review_session = None;
             self.filter = Filter::All;
             self.page = 0;
             window.activate_window();
@@ -485,6 +488,99 @@ impl Dashboard {
             .send(Command::SavePreferences(Box::new(persisted)));
     }
 
+    fn review_range(&self) -> ReviewRange {
+        self.review_session
+            .map_or(ReviewRange::Date(self.date), |(start, end)| {
+                ReviewRange::Timestamps { start, end }
+            })
+    }
+
+    fn session_controls(&self, eligible: &[&Play], cx: &mut Context<Self>) -> Div {
+        let mut controls = row().flex_wrap().gap_2();
+        let attempts = || {
+            eligible.iter().filter_map(|play| {
+                let at = play.at?;
+                (play.kind == Kind::Attempt && japan_time(at).is_some()).then_some(at)
+            })
+        };
+        let Some((start, end)) = self.review_session else {
+            for (index, range) in suggest_sessions(eligible, self.date)
+                .into_iter()
+                .enumerate()
+            {
+                if let ReviewRange::Timestamps { start, end } = range {
+                    let label = format!(
+                        "{}  {}",
+                        self.t("日またぎセッションを見る"),
+                        session_label(start, end)
+                    );
+                    controls = controls.child(
+                        button("review-session", index, label, false).on_click(cx.listener(
+                            move |state, _, _, cx| state.select_session(Some((start, end)), cx),
+                        )),
+                    );
+                }
+            }
+            if let Some(at) = attempts()
+                .filter(|at| ReviewRange::Date(self.date).contains(*at))
+                .max()
+            {
+                controls = controls.child(
+                    button("manual-session", 0, self.t("範囲を手動で選ぶ"), false).on_click(
+                        cx.listener(move |state, _, _, cx| {
+                            state.select_session(Some((at, at)), cx)
+                        }),
+                    ),
+                );
+            }
+            return controls;
+        };
+        let previous = |boundary| attempts().filter(|at| *at < boundary).max();
+        let next = |boundary| attempts().filter(|at| *at > boundary).min();
+        controls = controls
+            .child(muted(format!(
+                "{}  {}",
+                self.t("日またぎセッション"),
+                session_label(start, end)
+            )))
+            .child(
+                button("review-session", 0, self.t("日別に戻る"), false)
+                    .on_click(cx.listener(|state, _, _, cx| state.select_session(None, cx))),
+            );
+        controls.children(
+            [
+                ("開始を前の曲へ", previous(start).map(|at| (at, end))),
+                (
+                    "開始を次の曲へ",
+                    next(start).filter(|at| *at <= end).map(|at| (at, end)),
+                ),
+                (
+                    "終了を前の曲へ",
+                    previous(end)
+                        .filter(|at| *at >= start)
+                        .map(|at| (start, at)),
+                ),
+                ("終了を次の曲へ", next(end).map(|at| (start, at))),
+            ]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, (label, range))| {
+                let range = range?;
+                Some(
+                    button("session-boundary", index, self.t(label), false).on_click(
+                        cx.listener(move |state, _, _, cx| state.select_session(Some(range), cx)),
+                    ),
+                )
+            }),
+        )
+    }
+
+    fn select_session(&mut self, session: Option<(i64, i64)>, cx: &mut Context<Self>) {
+        self.review_session = session;
+        self.page = 0;
+        cx.notify();
+    }
+
     fn review(&self, cx: &mut Context<Self>) -> Div {
         let eligible = self
             .data
@@ -492,8 +588,9 @@ impl Dashboard {
             .iter()
             .filter(|play| self.filter.matches(play.source))
             .collect::<Vec<_>>();
-        let mut summary = summarize(&eligible, self.date);
-        let updates = daily_updates(&eligible, self.date, self.config.review_include_first);
+        let range = self.review_range();
+        let mut summary = summarize_range(&eligible, &range);
+        let updates = updates_for_range(&eligible, &range, self.config.review_include_first);
         if self.config.review_include_first {
             summary.score_improvements = updates
                 .iter()
@@ -512,7 +609,9 @@ impl Dashboard {
         let rows = eligible
             .iter()
             .copied()
-            .filter(|play| play.kind != Kind::Snapshot && day(play) == Some(self.date))
+            .filter(|play| {
+                play.kind != Kind::Snapshot && play.at.is_some_and(|at| range.contains(at))
+            })
             .collect::<Vec<_>>();
         let previous_record = eligible
             .iter()
@@ -549,6 +648,7 @@ impl Dashboard {
                     |state, _, _, cx| {
                         if let Some(date) = state.date.checked_sub_days(Days::new(1)) {
                             state.date = date;
+                            state.review_session = None;
                             state.page = 0;
                             cx.notify();
                         }
@@ -566,6 +666,7 @@ impl Dashboard {
                 cx.listener(|state, _, _, cx| {
                     if let Some(date) = state.date.checked_add_days(Days::new(1)) {
                         state.date = date;
+                        state.review_session = None;
                         state.page = 0;
                         cx.notify();
                     }
@@ -576,6 +677,7 @@ impl Dashboard {
             button("date", 2, self.t("今日"), self.date == today()).on_click(cx.listener(
                 |state, _, _, cx| {
                     state.date = today();
+                    state.review_session = None;
                     state.page = 0;
                     cx.notify();
                 },
@@ -594,6 +696,7 @@ impl Dashboard {
                 )
                 .on_click(cx.listener(move |state, _, _, cx| {
                     state.date = date;
+                    state.review_session = None;
                     state.page = 0;
                     cx.notify();
                 })),
@@ -623,7 +726,8 @@ impl Dashboard {
                 body.child(muted(status))
             })
             .child(self.filters(false, cx))
-            .child(self.activity_summary(cx))
+            .child(self.session_controls(&eligible, cx))
+            .child(self.activity_summary(self.review_session, cx))
             .child(
                 row().flex_wrap().gap_3().children(
                     [
@@ -794,16 +898,12 @@ impl Dashboard {
             .iter()
             .filter(|p| self.filter.matches(p.source))
             .collect::<Vec<_>>();
-        let updates = daily_updates(&eligible, self.date, self.config.review_include_first);
+        let range = self.review_range();
+        let updates = updates_for_range(&eligible, &range, self.config.review_include_first);
         let plays = eligible
             .iter()
             .copied()
-            .filter(|p| {
-                p.kind != Kind::Snapshot
-                    && p.at
-                        .and_then(japan_time)
-                        .is_some_and(|t| t.date_naive() == self.date)
-            })
+            .filter(|p| p.kind != Kind::Snapshot && p.at.is_some_and(|at| range.contains(at)))
             .collect::<Vec<_>>();
         let mut selected_tables = self
             .config
@@ -830,10 +930,17 @@ impl Dashboard {
             ImageRow {
                 section: section.to_owned(),
                 game: play.source.label().to_owned(),
-                time: play
-                    .at
-                    .and_then(japan_time)
-                    .map_or_else(|| "—".into(), |t| t.format("%H:%M").to_string()),
+                time: play.at.and_then(japan_time).map_or_else(
+                    || "—".into(),
+                    |t| {
+                        t.format(if self.review_session.is_some() {
+                            "%m/%d%n%H:%M"
+                        } else {
+                            "%H:%M"
+                        })
+                        .to_string()
+                    },
+                ),
                 level: levels
                     .get(&history_key(play.source, &play.chart))
                     .map_or_else(
@@ -891,13 +998,13 @@ impl Dashboard {
         } else {
             rows.extend(plays.iter().map(|p| make_row(p, "")));
         }
+        let (title, period) = self.review_session.map_or_else(
+            || ("日次振り返り", self.date.format("%Y/%m/%d").to_string()),
+            |(start, end)| ("日またぎセッション", session_label(start, end)),
+        );
         let data = ImageData {
             palette: ImagePalette::new(self.config.light_theme),
-            title: format!(
-                "{}  {}",
-                lang.text("日次振り返り"),
-                self.date.format("%Y/%m/%d")
-            ),
+            title: format!("{}  {}", lang.text(title), period),
             subtitle: format!(
                 "{}  ·  {}\n{}",
                 lang.text(self.filter.label()),
@@ -906,11 +1013,17 @@ impl Dashboard {
                 } else {
                     "プレー順"
                 }),
-                self.activity_line()
+                self.activity_line(self.review_session)
             ),
             input_highlight: Some(crate::image_export::ImageHighlight {
-                label: lang.text("その日の打鍵数").to_owned(),
-                value: self.activity_values()[0].clone(),
+                label: lang
+                    .text(if self.review_session.is_some() {
+                        "セッションの打鍵数"
+                    } else {
+                        "その日の打鍵数"
+                    })
+                    .to_owned(),
+                value: self.activity_values(self.review_session)[0].clone(),
             }),
             headers: vec![
                 "",
@@ -934,7 +1047,10 @@ impl Dashboard {
             stats_rows: None,
             copy,
         };
-        let name = format!("RhythStats-{}.png", self.date);
+        let name = self.review_session.map_or_else(
+            || format!("RhythStats-{}.png", self.date),
+            |(start, end)| format!("RhythStats-session-{start}-{end}.png"),
+        );
         self.export_image(data, name, window, cx);
     }
 
@@ -1026,7 +1142,11 @@ impl Dashboard {
             .take(PAGE_SIZE)
             .filter_map(|play| play.at.and_then(japan_time).map(|at| at.date_naive()))
             .collect::<BTreeSet<_>>();
-        let updates = daily_updates_for_dates(&eligible, &dates, self.config.review_include_first);
+        let updates = updates_for_range(
+            &eligible,
+            &ReviewRange::Dates(dates),
+            self.config.review_include_first,
+        );
         column()
             .gap_4()
             .child(self.filters(false, cx))
@@ -1038,7 +1158,7 @@ impl Dashboard {
                     row().gap_3().child(muted(self.t("累計打鍵数"))).child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(self.activity_values()[1].clone()),
+                            .child(self.activity_values(None)[1].clone()),
                     ),
                 ),
             )
@@ -1086,6 +1206,7 @@ impl Dashboard {
         let pages = plays.len().div_ceil(PAGE_SIZE);
         let page = self.page.min(pages - 1);
         let grouped = !dates && self.review_updates && updates.is_some();
+        let show_dates = dates || self.review_session.is_some();
         let visible = if grouped {
             plays
         } else {
@@ -1123,7 +1244,11 @@ impl Dashboard {
                                     .border_color(LINE.color())
                                     .child(
                                         div()
-                                            .w(px(if dates { HISTORY_DATE_WIDTH } else { 47. }))
+                                            .w(px(if show_dates {
+                                                HISTORY_DATE_WIDTH
+                                            } else {
+                                                47.
+                                            }))
                                             .flex_shrink_0(),
                                     )
                                     .child(muted(self.t("ゲーム")).w(px(160.)).flex_shrink_0())
@@ -1149,8 +1274,14 @@ impl Dashboard {
                                 let at = play.at.and_then(japan_time).map_or_else(
                                     || "—".to_owned(),
                                     |time| {
-                                        time.format(if dates { "%Y/%m/%d %H:%M" } else { "%H:%M" })
-                                            .to_string()
+                                        time.format(if dates {
+                                            "%Y/%m/%d %H:%M"
+                                        } else if show_dates {
+                                            "%m/%d %H:%M"
+                                        } else {
+                                            "%H:%M"
+                                        })
+                                        .to_string()
                                     },
                                 );
                                 let lang = self.config.language;
@@ -1208,7 +1339,11 @@ impl Dashboard {
                                     .border_color(LINE.color())
                                     .child(
                                         muted(at)
-                                            .w(px(if dates { HISTORY_DATE_WIDTH } else { 47. }))
+                                            .w(px(if show_dates {
+                                                HISTORY_DATE_WIDTH
+                                            } else {
+                                                47.
+                                            }))
                                             .flex_shrink_0(),
                                     )
                                     .child(muted(play.source.label()).w(px(160.)).flex_shrink_0())
@@ -2354,6 +2489,16 @@ impl Render for Dashboard {
                     .child(content),
             )
     }
+}
+
+fn session_label(start: i64, end: i64) -> String {
+    let format = |at| {
+        japan_time(at).map_or_else(
+            || "—".into(),
+            |time| time.format("%Y/%m/%d %H:%M").to_string(),
+        )
+    };
+    format!("{} ～ {}", format(start), format(end))
 }
 
 fn history_key(source: Source, chart: &str) -> (Source, &str) {

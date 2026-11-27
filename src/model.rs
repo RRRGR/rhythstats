@@ -382,6 +382,67 @@ pub fn today() -> NaiveDate {
         .date_naive()
 }
 
+/// A review selection in Japan time, or an inclusive range of Unix timestamps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReviewRange {
+    Date(NaiveDate),
+    Dates(BTreeSet<NaiveDate>),
+    Timestamps { start: i64, end: i64 },
+}
+
+impl ReviewRange {
+    pub fn contains(&self, at: i64) -> bool {
+        japan_time(at).is_some_and(|time| self.contains_day(at, time.date_naive()))
+    }
+
+    fn contains_day(&self, at: i64, day: NaiveDate) -> bool {
+        match self {
+            Self::Date(date) => day == *date,
+            Self::Dates(dates) => dates.contains(&day),
+            Self::Timestamps { start, end } => (*start..=*end).contains(&at),
+        }
+    }
+
+    fn before_start(&self, at: i64, day: NaiveDate) -> bool {
+        match self {
+            Self::Date(date) => day < *date,
+            Self::Dates(dates) => dates.first().is_some_and(|date| day < *date),
+            Self::Timestamps { start, .. } => at < *start,
+        }
+    }
+
+    fn through_end(&self, at: i64, day: NaiveDate) -> bool {
+        match self {
+            Self::Date(date) => day <= *date,
+            Self::Dates(dates) => dates.last().is_some_and(|date| day <= *date),
+            Self::Timestamps { start, end } => start <= end && at <= *end,
+        }
+    }
+}
+
+/// Find sessions crossing midnight with at least one attempt on the selected JST date.
+/// Attempts exactly 60 minutes apart belong to the same session.
+pub fn suggest_sessions(data: &[&Play], date: NaiveDate) -> Vec<ReviewRange> {
+    let mut attempts = data
+        .iter()
+        .filter_map(|play| {
+            let at = play.at?;
+            let day = japan_time(at)?.date_naive();
+            (play.kind == Kind::Attempt).then_some((at, day))
+        })
+        .collect::<Vec<_>>();
+    attempts.sort_unstable();
+    attempts
+        .chunk_by(|earlier, later| later.0 - earlier.0 <= 60 * 60)
+        .filter_map(|session| {
+            let &(start, first_day) = session.first()?;
+            let &(end, last_day) = session.last()?;
+            (first_day != last_day && session.iter().any(|&(_, day)| day == date))
+                .then_some(ReviewRange::Timestamps { start, end })
+        })
+        .collect()
+}
+
 #[derive(Default, Debug)]
 pub struct Review {
     pub attempts: usize,
@@ -401,6 +462,7 @@ pub struct DailyUpdate<'a> {
 
 /// Compare records in chronological order, including earlier plays on the same day.
 /// Snapshot records do not represent dated plays and cannot establish a prior best.
+#[cfg(test)]
 pub fn daily_updates<'a>(
     data: &[&'a Play],
     date: NaiveDate,
@@ -409,14 +471,20 @@ pub fn daily_updates<'a>(
     daily_updates_for_dates(data, &BTreeSet::from([date]), include_first)
 }
 
+#[cfg(test)]
 pub fn daily_updates_for_dates<'a>(
     data: &[&'a Play],
     dates: &BTreeSet<NaiveDate>,
     include_first: bool,
 ) -> Vec<DailyUpdate<'a>> {
-    let Some(date) = dates.last().copied() else {
-        return Vec::new();
-    };
+    updates_for_range(data, &ReviewRange::Dates(dates.clone()), include_first)
+}
+
+pub fn updates_for_range<'a>(
+    data: &[&'a Play],
+    range: &ReviewRange,
+    include_first: bool,
+) -> Vec<DailyUpdate<'a>> {
     #[derive(Default)]
     struct Best<'a> {
         score: Option<f64>,
@@ -431,14 +499,14 @@ pub fn daily_updates_for_dates<'a>(
         .filter_map(|play| {
             let at = play.at?;
             let day = japan_time(at)?.date_naive();
-            (day <= date && play.kind != Kind::Snapshot).then_some((at, day, play))
+            (range.through_end(at, day) && play.kind != Kind::Snapshot).then_some((at, day, play))
         })
         .collect::<Vec<_>>();
     // Stable sorting preserves the source order for records with identical timestamps.
     records.sort_by_key(|(at, _, _)| *at);
     let mut bests = BTreeMap::<_, Best<'a>>::new();
     let mut updates = Vec::new();
-    for (_, day, play) in records {
+    for (at, day, play) in records {
         let best = bests
             .entry((play.source, play.chart.as_str(), play.variant.as_str()))
             .or_default();
@@ -475,7 +543,7 @@ pub fn daily_updates_for_dates<'a>(
             (best.misses.is_some_and(|old| new < old) || first).then_some((best.misses, new))
         });
         best.seen = true;
-        if dates.contains(&day)
+        if range.contains_day(at, day)
             && (score_update.is_some() || lamp_update.is_some() || miss_update.is_some())
         {
             updates.push(DailyUpdate {
@@ -500,7 +568,12 @@ pub fn daily_updates_for_dates<'a>(
     updates
 }
 
+#[cfg(test)]
 pub fn summarize(data: &[&Play], date: NaiveDate) -> Review {
+    summarize_range(data, &ReviewRange::Date(date))
+}
+
+pub fn summarize_range(data: &[&Play], range: &ReviewRange) -> Review {
     let mut prior = BTreeMap::<_, (Option<f64>, Option<i32>)>::new();
     let mut current = BTreeMap::<_, (Option<f64>, Option<i32>)>::new();
     let mut known_charts = BTreeSet::new();
@@ -509,14 +582,17 @@ pub fn summarize(data: &[&Play], date: NaiveDate) -> Review {
     let mut improved_lamps = BTreeSet::new();
     let mut review = Review::default();
     for play in data {
-        let Some(day) = play.at.and_then(japan_time).map(|at| at.date_naive()) else {
+        let Some((at, day)) = play
+            .at
+            .and_then(|at| japan_time(at).map(|time| (at, time.date_naive())))
+        else {
             continue;
         };
-        if day > date || play.kind == Kind::Snapshot {
+        if !range.through_end(at, day) || play.kind == Kind::Snapshot {
             continue;
         }
         let chart = (play.source, play.chart.as_str());
-        let records = if day == date {
+        let records = if range.contains_day(at, day) {
             if let Some(prior) = &play.previous_best {
                 if play
                     .metric()
@@ -545,11 +621,13 @@ pub fn summarize(data: &[&Play], date: NaiveDate) -> Review {
                 Kind::Snapshot => {}
             }
             &mut current
-        } else {
+        } else if range.before_start(at, day) {
             if !play.is_course() {
                 known_charts.insert(chart);
             }
             &mut prior
+        } else {
+            continue;
         };
         let key = (chart, play.variant.as_str());
         let best = records.entry(key).or_default();
@@ -689,11 +767,43 @@ mod tests {
 
         let mut course = make_play(midnight + 3, "C", 75, Kind::Attempt);
         course.chart = course_chart_id(3, "course-hash");
-        let review = summarize(
-            &[&course],
-            NaiveDate::from_ymd_opt(1970, 1, 2).unwrap(),
-        );
+        let review = summarize(&[&course], NaiveDate::from_ymd_opt(1970, 1, 2).unwrap());
         assert_eq!(review.attempts, 1);
         assert_eq!(review.new_charts, 0);
+
+        // A session can cross midnight, and an exact 60-minute gap stays joined.
+        let session_data = [
+            make_play(midnight - 1800, "A", 50, Kind::Attempt),
+            make_play(midnight + 1800, "A", 60, Kind::Attempt),
+            make_play(midnight + 5401, "A", 70, Kind::Attempt),
+            make_play(midnight + 84600, "A", 80, Kind::Attempt),
+            make_play(midnight + 86401, "A", 90, Kind::Attempt),
+            make_play(midnight + 9000, "A", 90, Kind::Snapshot),
+        ];
+        let refs = session_data.iter().collect::<Vec<_>>();
+        let date = NaiveDate::from_ymd_opt(1970, 1, 2).unwrap();
+        let sessions = suggest_sessions(&refs, date);
+        assert_eq!(
+            sessions,
+            vec![
+                ReviewRange::Timestamps {
+                    start: midnight - 1800,
+                    end: midnight + 1800
+                },
+                ReviewRange::Timestamps {
+                    start: midnight + 84600,
+                    end: midnight + 86401
+                },
+            ]
+        );
+        assert_eq!(summarize_range(&refs, &sessions[0]).attempts, 2);
+        assert_eq!(updates_for_range(&refs, &sessions[1], false).len(), 2);
+        assert!(!sessions[0].contains(midnight + 1801));
+        assert!(sessions[0].contains(midnight - 1800));
+        assert!(sessions[0].contains(midnight + 1800));
+        assert_eq!(
+            suggest_sessions(&refs, NaiveDate::from_ymd_opt(1970, 1, 3).unwrap()).len(),
+            1
+        );
     }
 }

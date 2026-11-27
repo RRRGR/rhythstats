@@ -15,8 +15,11 @@ impl Dashboard {
         }
     }
 
-    pub(super) fn activity_values(&self) -> [String; 3] {
+    pub(super) fn activity_values(&self, session: Option<(i64, i64)>) -> [String; 3] {
         let (day, lifetime) = self.data.activity.totals(self.filter, self.date);
+        let day = session.map_or(day, |(start, end)| {
+            crate::activity::ActivityIndex::session(&self.data.plays, self.filter, start, end)
+        });
         let (presses, all) = if self.config.raw_counts {
             (
                 Some(self.live_input.count_on(self.date)),
@@ -27,7 +30,11 @@ impl Dashboard {
         };
         let number = |n: Option<u64>| n.map_or_else(|| "—".into(), |n| n.to_string());
         [
-            number(presses),
+            if session.is_some() && self.config.raw_counts {
+                self.t("集計不可").to_owned()
+            } else {
+                number(presses)
+            },
             number(all),
             day.seconds.map_or_else(
                 || "—".into(),
@@ -36,18 +43,27 @@ impl Dashboard {
         ]
     }
 
-    pub(super) fn activity_line(&self) -> String {
-        let [_, _, time] = self.activity_values();
+    pub(super) fn activity_line(&self, session: Option<(i64, i64)>) -> String {
+        let [_, _, time] = self.activity_values(session);
         let mode = self.t(if self.config.raw_counts {
             "実測（RAW）"
         } else {
             "履歴から推定"
         });
-        format!("{} · {} {}", mode, self.t("その日の演奏時間（推定）"), time)
+        let label = if session.is_some() {
+            "セッションの演奏時間（推定）"
+        } else {
+            "その日の演奏時間（推定）"
+        };
+        format!("{} · {} {}", mode, self.t(label), time)
     }
 
-    pub(super) fn activity_summary(&self, cx: &mut Context<Self>) -> Div {
-        let [daily, _, time] = self.activity_values();
+    pub(super) fn activity_summary(
+        &self,
+        session: Option<(i64, i64)>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let [daily, _, time] = self.activity_values(session);
         let needs_setup = self.config.raw_counts && !self.live_input.snapshot().enabled;
         panel()
             .p_4()
@@ -77,8 +93,22 @@ impl Dashboard {
             .child(
                 row().flex_wrap().gap_5().children(
                     [
-                        ("その日の打鍵数", daily),
-                        ("その日の演奏時間（推定）", time),
+                        (
+                            if session.is_some() {
+                                "セッションの打鍵数"
+                            } else {
+                                "その日の打鍵数"
+                            },
+                            daily,
+                        ),
+                        (
+                            if session.is_some() {
+                                "セッションの演奏時間（推定）"
+                            } else {
+                                "その日の演奏時間（推定）"
+                            },
+                            time,
+                        ),
                     ]
                     .into_iter()
                     .map(|(label, value)| {

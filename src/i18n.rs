@@ -121,6 +121,17 @@ impl Language {
 
 // Columns: English, Korean, Simplified Chinese, Traditional Chinese (Hong Kong), Swedish.
 const CATALOG: &[(&str, [&str; 5])] = &[
+    ("日またぎセッションを見る", ["View overnight session", "날짜를 넘긴 세션 보기", "查看跨日会话", "查看跨日階段", "Visa session över midnatt"]),
+    ("日別に戻る", ["Back to daily view", "일별 보기로 돌아가기", "返回按日查看", "返回每日檢視", "Tillbaka till dagsvyn"]),
+    ("日またぎセッション", ["Overnight session", "날짜를 넘긴 세션", "跨日会话", "跨日階段", "Session över midnatt"]),
+    ("範囲を手動で選ぶ", ["Choose range manually", "범위 직접 선택", "手动选择范围", "手動選擇範圍", "Välj intervall manuellt"]),
+    ("開始を前の曲へ", ["Move start to previous play", "시작을 이전 곡으로", "将开始移至上一首", "將開始移至上一首", "Flytta start till föregående spelning"]),
+    ("開始を次の曲へ", ["Move start to next play", "시작을 다음 곡으로", "将开始移至下一首", "將開始移至下一首", "Flytta start till nästa spelning"]),
+    ("終了を前の曲へ", ["Move end to previous play", "끝을 이전 곡으로", "将结束移至上一首", "將結束移至上一首", "Flytta slut till föregående spelning"]),
+    ("終了を次の曲へ", ["Move end to next play", "끝을 다음 곡으로", "将结束移至下一首", "將結束移至下一首", "Flytta slut till nästa spelning"]),
+    ("集計不可", ["Unavailable", "집계 불가", "无法统计", "無法統計", "Kan inte beräknas"]),
+    ("セッションの打鍵数", ["Session inputs", "세션 입력 수", "会话按键数", "階段按鍵次數", "Tryck under sessionen"]),
+    ("セッションの演奏時間（推定）", ["Session play time (est.)", "세션 연주 시간 (추정)", "会话演奏时间（估算）", "階段演奏時間（估算）", "Speltid under sessionen (uppskattad)"]),
     ("難易度表を更新できません", ["Could not update difficulty tables", "난이도표를 업데이트할 수 없습니다", "无法更新难度表", "未能更新難度表", "Det gick inte att uppdatera svårighetstabellerna"]),
     ("難易度表を更新できません: {error}", ["Could not update difficulty tables: {error}", "난이도표를 업데이트할 수 없습니다: {error}", "无法更新难度表：{error}", "未能更新難度表：{error}", "Det gick inte att uppdatera svårighetstabellerna: {error}"]),
     ("設定ファイルを読み込めません: {error}", ["Could not read the settings file: {error}", "설정 파일을 읽을 수 없습니다: {error}", "无法读取设置文件：{error}", "未能讀取設定檔：{error}", "Det gick inte att läsa inställningsfilen: {error}"]),
