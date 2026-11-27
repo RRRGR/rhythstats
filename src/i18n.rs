@@ -146,6 +146,9 @@ const CATALOG: &[(&str, [&str; 5])] = &[
     ("ライト", ["Light", "라이트", "浅色", "淺色", "Ljust"]),
     ("ダーク", ["Dark", "다크", "深色", "深色", "Mörkt"]),
     ("キー数", ["Keys", "키 수", "键数", "鍵數", "Antal tangenter"]),
+    ("コース", ["Course", "코스", "课程", "課程", "Kurs"]),
+    ("名称不明のコース", ["Unknown course", "이름 없는 코스", "未知课程", "名稱不明嘅課程", "Okänd kurs"]),
+    ("名称不明のコース（{count}譜面）", ["Unknown course ({count} charts)", "이름 없는 코스 ({count}개 채보)", "未知课程（{count} 个谱面）", "名稱不明嘅課程（{count} 張譜）", "Okänd kurs ({count} banor)"]),
     ("KSM のミス数は、フルコンボとパーフェクトを記録した譜面が対象です。", [
         "KSM miss statistics cover charts with a full combo or perfect result.",
         "KSM 미스 통계는 풀 콤보 또는 퍼펙트 기록이 있는 채보를 대상으로 합니다.",

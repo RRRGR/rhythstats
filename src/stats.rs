@@ -118,7 +118,8 @@ pub fn difficulties<'a>(
         }
     }
     for play in plays.iter().filter(|play| {
-        Filter::supports_stats(play.source)
+        !play.is_course()
+            && Filter::supports_stats(play.source)
             && bmz.matches(filter, play)
             && (mode.is_empty() || mode == play.mode)
     }) {
@@ -339,5 +340,17 @@ mod tests {
         assert_eq!(levels[0].charts.len(), 3);
         assert_eq!(levels[0].average, Some(90.0));
         assert_eq!(levels[0].average_min_miss_percentage, Some(12.0));
+
+        let mut course = play(Source::Bmz, "course:2:abc", 99.0, 10);
+        course.chart = "course:2:abc".into();
+        assert!(difficulties(
+            &[],
+            &[course],
+            Filter::Bms,
+            BmzFilter::default(),
+            "",
+            "",
+        )
+        .is_empty());
     }
 }

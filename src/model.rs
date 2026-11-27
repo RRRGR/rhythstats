@@ -173,6 +173,20 @@ pub struct Play {
 }
 
 impl Play {
+    pub fn is_course(&self) -> bool {
+        self.chart.starts_with("course:")
+    }
+
+    pub fn course_stage_count(&self) -> Option<usize> {
+        self.chart
+            .strip_prefix("course:")?
+            .split_once(':')?
+            .0
+            .parse()
+            .ok()
+            .filter(|count| *count > 0)
+    }
+
     pub fn miss_percentage(&self) -> Option<f64> {
         let misses = self.misses.filter(|value| *value >= 0)?;
         if misses == 0
@@ -204,6 +218,10 @@ impl Play {
             _ => self.score.map(|score| score as f64),
         }
     }
+}
+
+pub fn course_chart_id(stage_count: usize, identity: &str) -> String {
+    format!("course:{stage_count}:{identity}")
 }
 
 #[derive(Clone, Debug, Hash, Serialize, Deserialize)]
@@ -471,14 +489,18 @@ pub fn summarize(data: &[&Play], date: NaiveDate) -> Review {
             match play.kind {
                 Kind::Attempt => {
                     review.attempts += 1;
-                    charts_played.insert(chart);
+                    if !play.is_course() {
+                        charts_played.insert(chart);
+                    }
                 }
                 Kind::Update => review.updates += 1,
                 Kind::Snapshot => {}
             }
             &mut current
         } else {
-            known_charts.insert(chart);
+            if !play.is_course() {
+                known_charts.insert(chart);
+            }
             &mut prior
         };
         let key = (chart, play.variant.as_str());
@@ -616,5 +638,14 @@ mod tests {
         assert_eq!(review.attempts, 2);
         assert_eq!(review.new_charts, 0);
         assert_eq!(review.score_improvements, 1);
+
+        let mut course = make_play(midnight + 3, "C", 75, Kind::Attempt);
+        course.chart = course_chart_id(3, "course-hash");
+        let review = summarize(
+            &[&course],
+            NaiveDate::from_ymd_opt(1970, 1, 2).unwrap(),
+        );
+        assert_eq!(review.attempts, 1);
+        assert_eq!(review.new_charts, 0);
     }
 }

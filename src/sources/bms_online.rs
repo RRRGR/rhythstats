@@ -422,6 +422,7 @@ mod tests {
         let mut catalog = Catalog {
             meta: [("sha".into(), meta.clone())].into_iter().collect(),
             hashes: [("md5".into(), "sha".into())].into_iter().collect(),
+            courses: HashMap::new(),
             charts: vec![
                 chart(
                     source,

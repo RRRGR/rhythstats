@@ -37,7 +37,19 @@ fn details(play: &Play) -> String {
 }
 
 fn row(play: &Play) -> String {
-    format!("{} {}", escape(&play.title), details(play))
+    let title = if play.is_course() {
+        if play.title.is_empty() {
+            play.course_stage_count().map_or_else(
+                || "コース".to_owned(),
+                |count| format!("コース（{count}譜面）"),
+            )
+        } else {
+            format!("{} [コース]", play.title)
+        }
+    } else {
+        play.title.clone()
+    };
+    format!("{} {}", escape(&title), details(play))
 }
 
 fn contents(sources: &BTreeSet<Source>, plays: &[Play], day: NaiveDate) -> [String; 4] {

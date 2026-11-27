@@ -1,5 +1,7 @@
 use super::open_sqlite;
-use crate::model::{BmzInput, BmzRule, Chart, Import, Kind, Lamp, Play, Source};
+use crate::model::{
+    course_chart_id, BmzInput, BmzRule, Chart, Import, Kind, Lamp, Play, Source,
+};
 use anyhow::{Context, Result};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
@@ -33,8 +35,18 @@ struct Catalog {
     meta: HashMap<String, Meta>,
     #[serde(default)]
     hashes: HashMap<String, String>,
+    #[serde(default)]
+    courses: HashMap<String, CourseMeta>,
     charts: Vec<Chart>,
     notices: Vec<String>,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct CourseMeta {
+    title: String,
+    chart_count: usize,
+    mode: String,
+    max_score: i64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -80,7 +92,7 @@ fn cached_catalog_in(
             .ok()
             .and_then(|bytes| serde_json::from_slice::<CachedCatalog>(&bytes).ok());
         if let Some(cache) = cached {
-            if cache.version == 1
+            if cache.version == 2
                 && cache.root == root
                 && Some(&cache.fingerprint) == fingerprint.as_ref()
                 && super::fingerprint::catalog(source, root) == fingerprint
@@ -97,7 +109,7 @@ fn cached_catalog_in(
     if let Some(key) = fingerprint {
         if super::fingerprint::catalog(source, root).as_ref() == Some(&key) {
             let entry = CachedCatalog {
-                version: 1,
+                version: 2,
                 root: root.to_owned(),
                 fingerprint: key,
                 catalog,
@@ -115,6 +127,162 @@ fn cached_catalog_in(
         }
     }
     Ok(catalog)
+}
+
+fn course_stage_count(hash: &str) -> Option<usize> {
+    let count = hash.len() / 64;
+    (count > 1
+        && hash.len() % 64 == 0
+        && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    .then_some(count)
+}
+
+fn add_course_meta(
+    course: &Value,
+    hashes: &HashMap<String, String>,
+    meta: &HashMap<String, Meta>,
+    courses: &mut HashMap<String, CourseMeta>,
+) {
+    if let Some(items) = course.as_array() {
+        for item in items {
+            add_course_meta(item, hashes, meta, courses);
+        }
+        return;
+    }
+    if let Some(items) = course.get("course").and_then(Value::as_array) {
+        add_course_meta(&Value::Array(items.clone()), hashes, meta, courses);
+        return;
+    }
+    let songs = ["hash", "songs", "charts"]
+        .into_iter()
+        .find_map(|key| course.get(key).and_then(Value::as_array));
+    let Some(songs) = songs else {
+        return;
+    };
+    let mut chart_ids = Vec::with_capacity(songs.len());
+    for song in songs {
+        let sha = song
+            .as_str()
+            .or_else(|| song.get("sha256").and_then(Value::as_str))
+            .or_else(|| song.get("sha").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let id = if sha.len() == 64 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            Some(sha)
+        } else {
+            let md5 = song
+                .as_str()
+                .filter(|value| value.len() == 32)
+                .or_else(|| song.get("md5").and_then(Value::as_str))
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            (md5.bytes().all(|byte| byte.is_ascii_hexdigit()) && md5.len() == 32)
+                .then(|| hashes.get(&md5).cloned())
+                .flatten()
+        };
+        let Some(id) = id else {
+            return;
+        };
+        chart_ids.push(id);
+    }
+    if chart_ids.len() < 2 {
+        return;
+    }
+    let identity = chart_ids.join("");
+    let title = course
+        .get("name")
+        .or_else(|| course.get("title"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    let mut modes = HashSet::new();
+    let mut max_score = 0i64;
+    let mut complete_score = true;
+    for id in &chart_ids {
+        if let Some(chart) = meta.get(id) {
+            if !chart.mode.is_empty() {
+                modes.insert(chart.mode.clone());
+            }
+            max_score = max_score.saturating_add(chart.notes.max(0).saturating_mul(2));
+        } else {
+            complete_score = false;
+        }
+    }
+    if !complete_score {
+        max_score = 0;
+    }
+    let course_meta = CourseMeta {
+        title,
+        chart_count: chart_ids.len(),
+        mode: (modes.len() == 1)
+            .then(|| modes.into_iter().next().unwrap_or_default())
+            .unwrap_or_default(),
+        max_score,
+    };
+    let entry = courses.entry(identity).or_default();
+    if entry.title.is_empty() {
+        entry.title = course_meta.title;
+    }
+    if entry.chart_count == 0 {
+        entry.chart_count = course_meta.chart_count;
+    }
+    if entry.mode.is_empty() {
+        entry.mode = course_meta.mode;
+    }
+    if entry.max_score == 0 {
+        entry.max_score = course_meta.max_score;
+    }
+}
+
+fn course_title(play: &mut Play, hash: &str, course: Option<&CourseMeta>) {
+    let stages = course
+        .map(|course| course.chart_count)
+        .filter(|count| *count > 1)
+        .or_else(|| course_stage_count(hash));
+    let Some(stages) = stages else {
+        return;
+    };
+    play.chart = course_chart_id(stages, hash);
+    if let Some(course) = course {
+        play.title.clone_from(&course.title);
+        play.mode.clone_from(&course.mode);
+    }
+}
+
+fn add_course_files(
+    root: &Path,
+    hashes: &HashMap<String, String>,
+    meta: &HashMap<String, Meta>,
+    courses: &mut HashMap<String, CourseMeta>,
+    notices: &mut Vec<String>,
+) -> Result<()> {
+    for dir in [root.join("course"), root.join("table").join("course")] {
+        if !dir.is_dir() {
+            continue;
+        }
+        for entry in std::fs::read_dir(&dir)? {
+            let path = entry?.path();
+            if !path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+            {
+                continue;
+            }
+            let result = (|| -> Result<()> {
+                let raw = std::fs::read_to_string(&path)?;
+                let course: Value = serde_json::from_str(&raw)?;
+                add_course_meta(&course, hashes, meta, courses);
+                Ok(())
+            })();
+            if let Err(error) = result {
+                notices.push(format!(
+                    "Could not read course {}: {error:#}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 fn lamp(n: i64) -> Option<Lamp> {
     let name = match n {
@@ -391,9 +559,268 @@ fn bmz_catalog(root: &Path) -> Result<Catalog> {
     Ok(Catalog {
         meta,
         hashes,
+        courses: HashMap::new(),
         charts: out.charts,
         notices: out.notices,
     })
+}
+
+fn table_exists(db: &rusqlite::Connection, table: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+        [table],
+        |row| row.get(0),
+    )?)
+}
+
+fn course_lamp(clear_type: &str, failed: bool, cleared: bool) -> Option<Lamp> {
+    if failed || !cleared {
+        bmz_lamp("failed")
+    } else {
+        bmz_lamp(clear_type).or_else(|| bmz_lamp("normal"))
+    }
+}
+
+fn add_bmz_course_play(
+    out: &mut Import,
+    meta: &HashMap<String, Meta>,
+    id: i64,
+    identity: &str,
+    title: &str,
+    kind: &str,
+    chart_hashes: &[String],
+    at: i64,
+    score: i64,
+    max_score: i64,
+    clear_type: &str,
+    gauge_type: &str,
+    misses: Option<i64>,
+    course_failed: bool,
+    course_clear: bool,
+    rule_mode: &str,
+    ln_policy: &str,
+    arrange: &str,
+) {
+    let stages = chart_hashes.len();
+    let mode = chart_hashes
+        .iter()
+        .find_map(|hash| meta.get(hash).map(|chart| chart.mode.clone()))
+        .unwrap_or_default();
+    let identity = if identity.is_empty() {
+        format!("{kind}:{id}")
+    } else {
+        identity.to_owned()
+    };
+    let variant = [rule_mode, ln_policy, gauge_type, arrange]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" / ");
+    let options = [
+        (!gauge_type.is_empty()).then(|| format!("Gauge: {gauge_type}")),
+        (!arrange.is_empty()).then(|| format!("Arrange: {arrange}")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect::<Vec<_>>()
+    .join(" / ");
+    let mut play = make_play(
+        meta,
+        RecordedScore {
+            source: Source::Bmz,
+            id: format!("course-attempt:{id}"),
+            chart: course_chart_id(stages, &identity),
+            variant,
+            at,
+            score: Some(score),
+            max: max_score,
+            lamp: course_lamp(clear_type, course_failed, course_clear),
+            kind: Kind::Attempt,
+            misses: bp(misses),
+            options,
+            bmz_rule: rule(rule_mode),
+            bmz_input: None,
+        },
+    );
+    play.title = title.to_owned();
+    play.artist.clear();
+    play.mode = mode;
+    out.plays.push(play);
+}
+
+fn import_bmz_course_scores(
+    root: &Path,
+    scores: &rusqlite::Connection,
+    meta: &HashMap<String, Meta>,
+    out: &mut Import,
+) -> Result<()> {
+    if table_exists(scores, "course_scores")? {
+        let course_hash = column(scores, "course_scores", "course_hash")?;
+        let course_key = column(scores, "course_scores", "course_key")?;
+        let title = column(scores, "course_scores", "title")?;
+        let kind = column(scores, "course_scores", "kind")?;
+        let chart_hashes = column(scores, "course_scores", "chart_sha256s_json")?;
+        let rule_mode = column(scores, "course_scores", "rule_mode")?;
+        let ln_policy = column(scores, "course_scores", "ln_policy")?;
+        let replay_only = column(scores, "course_scores", "replay_only")?;
+        let arrange = column(scores, "course_scores", "arrange")?;
+        let mut q = scores.prepare(&format!(
+            "SELECT id,COALESCE({course_hash},''),COALESCE({course_key},''),COALESCE({title},''),COALESCE({kind},''),COALESCE({chart_hashes},'[]'),played_at,ex_score,max_ex_score,COALESCE(clear_type,''),COALESCE(gauge_type,''),bp,COALESCE(course_failed,0),COALESCE(course_clear,0),COALESCE({rule_mode},''),COALESCE({ln_policy},''),{replay_only},COALESCE({arrange},'') FROM course_scores"
+        ))?;
+        for row in q.query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Option<i64>>(6)?.unwrap_or_default(),
+                r.get::<_, i64>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, String>(9)?,
+                r.get::<_, String>(10)?,
+                r.get::<_, Option<i64>>(11)?,
+                r.get::<_, i64>(12)? != 0,
+                r.get::<_, i64>(13)? != 0,
+                r.get::<_, String>(14)?,
+                r.get::<_, String>(15)?,
+                r.get::<_, Option<i64>>(16)?.unwrap_or_default() != 0,
+                r.get::<_, String>(17)?,
+            ))
+        })? {
+            let (
+                id,
+                course_hash,
+                course_key,
+                title,
+                kind,
+                chart_hashes,
+                at,
+                score,
+                max_score,
+                clear_type,
+                gauge_type,
+                misses,
+                failed,
+                cleared,
+                rule_mode,
+                ln_policy,
+                replay_only,
+                arrange,
+            ) = row?;
+            if replay_only {
+                continue;
+            }
+            let chart_hashes = serde_json::from_str::<Vec<String>>(&chart_hashes)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|hash| hash.to_ascii_lowercase())
+                .collect::<Vec<_>>();
+            let identity = if course_hash.is_empty() {
+                course_key
+            } else {
+                course_hash
+            };
+            add_bmz_course_play(
+                out,
+                meta,
+                id,
+                &identity,
+                &title,
+                &kind,
+                &chart_hashes,
+                at,
+                score,
+                max_score,
+                &clear_type,
+                &gauge_type,
+                misses,
+                failed,
+                cleared,
+                &rule_mode,
+                &ln_policy,
+                &arrange,
+            );
+        }
+        return Ok(());
+    }
+
+    let library_path = root.join("library.db");
+    if !library_path.is_file() {
+        return Ok(());
+    }
+    let library = open_sqlite(&library_path)?;
+    if !table_exists(&library, "course_scores")? || !table_exists(&library, "courses")? {
+        return Ok(());
+    }
+    let arrange = column(&library, "course_scores", "arrange")?;
+    let entry_count = if table_exists(&library, "course_entries")? {
+        "(SELECT count(*) FROM course_entries e WHERE e.course_id=s.course_id)"
+    } else {
+        "0"
+    };
+    let mut q = library.prepare(&format!(
+        "SELECT s.id,s.course_id,COALESCE(c.course_key,CAST(c.id AS TEXT)),COALESCE(c.title,''),COALESCE(c.kind,''),COALESCE(s.ex_score,0),COALESCE(s.max_ex_score,0),COALESCE(s.clear_type,''),COALESCE(s.gauge_type,''),s.bp,COALESCE(s.course_failed,0),COALESCE(s.course_clear,0),COALESCE(s.played_at,0),COALESCE({arrange},''),{entry_count} FROM course_scores s JOIN courses c ON c.id=s.course_id"
+    ))?;
+    for row in q.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, String>(4)?,
+            r.get::<_, i64>(5)?,
+            r.get::<_, i64>(6)?,
+            r.get::<_, String>(7)?,
+            r.get::<_, String>(8)?,
+            r.get::<_, Option<i64>>(9)?,
+            r.get::<_, i64>(10)? != 0,
+            r.get::<_, i64>(11)? != 0,
+            r.get::<_, i64>(12)?,
+            r.get::<_, String>(13)?,
+            usize::try_from(r.get::<_, i64>(14)?).unwrap_or_default(),
+        ))
+    })? {
+        let (
+            id,
+            course_id,
+            course_key,
+            title,
+            kind,
+            score,
+            max_score,
+            clear_type,
+            gauge_type,
+            misses,
+            failed,
+            cleared,
+            at,
+            arrange,
+            stages,
+        ) = row?;
+        add_bmz_course_play(
+            out,
+            meta,
+            id,
+            &format!("legacy:{course_id}:{course_key}"),
+            &title,
+            &kind,
+            &vec![String::new(); stages],
+            at,
+            score,
+            max_score,
+            &clear_type,
+            &gauge_type,
+            misses,
+            failed,
+            cleared,
+            "",
+            "",
+            &arrange,
+        );
+    }
+    Ok(())
 }
 
 pub fn bmz_with_refresh(root: &Path, profile: &str, force: bool) -> Result<Import> {
@@ -596,6 +1023,7 @@ pub fn bmz_with_refresh(root: &Path, profile: &str, force: bool) -> Result<Impor
             },
         ));
     }
+    import_bmz_course_scores(&root, &scores, meta, &mut out)?;
     out.notices.push("BMZ のローカル履歴をプレーとして取り込みます。移行済みの記録と score_best はベスト記録として扱います。".into());
     Ok(out)
 }
@@ -604,6 +1032,7 @@ fn beatoraja_catalog(root: &Path) -> Result<Catalog> {
     let mut out = Import::default();
     let mut meta = HashMap::new();
     let mut hashes = HashMap::new();
+    let mut courses = HashMap::new();
     let db = open_sqlite(&root.join("songdata.db"))?;
     let mut q=db.prepare("SELECT sha256,md5,coalesce(title,''),coalesce(artist,''),coalesce(mode,0),coalesce(level,0),coalesce(notes,0) FROM song")?;
     for row in q.query_map([], |r| {
@@ -656,6 +1085,7 @@ fn beatoraja_catalog(root: &Path) -> Result<Catalog> {
                 GzDecoder::new(File::open(&path)?).read_to_string(&mut raw)?;
                 let data: Value = serde_json::from_str(&raw)?;
                 let table = data["name"].as_str().unwrap_or("").to_owned();
+                add_course_meta(&data["course"], &hashes, &meta, &mut courses);
                 if let Some(folders) = data["folder"].as_array() {
                     for folder in folders {
                         let level = folder["name"].as_str().unwrap_or("").to_owned();
@@ -694,9 +1124,11 @@ fn beatoraja_catalog(root: &Path) -> Result<Catalog> {
             }
         }
     }
+    add_course_files(root, &hashes, &meta, &mut courses, &mut out.notices)?;
     Ok(Catalog {
         meta,
         hashes,
+        courses,
         charts: out.charts,
         notices: out.notices,
     })
@@ -706,6 +1138,7 @@ pub fn beatoraja_with_refresh(root: &Path, profile: &str, force: bool) -> Result
     let mut catalog = cached_catalog(Source::Beatoraja, root, force, || beatoraja_catalog(root))?;
     online::merge(&mut catalog, Source::Beatoraja, root);
     let meta = &catalog.meta;
+    let courses = &catalog.courses;
     let mut out = Import {
         charts: catalog.charts,
         incomplete: !catalog.notices.is_empty(),
@@ -736,16 +1169,22 @@ pub fn beatoraja_with_refresh(root: &Path, profile: &str, force: bool) -> Result
     })? {
         let (hash, mode, clear, epg, lpg, egr, lgr, notes, at, misses) = row?;
         let hash = hash.to_ascii_lowercase();
-        out.plays.push(make_play(
+        let course = courses.get(&hash).filter(|course| course.chart_count > 1);
+        let max_score = if notes > 0 {
+            notes * 2
+        } else {
+            course.map_or(0, |course| course.max_score)
+        };
+        let mut play = make_play(
             &meta,
             RecordedScore {
                 source: Source::Beatoraja,
                 id: format!("best:{hash}:{mode}"),
-                chart: hash,
+                chart: hash.clone(),
                 variant: format!("LN mode {mode}"),
                 at,
                 score: Some((epg + lpg) * 2 + egr + lgr),
-                max: notes * 2,
+                max: max_score,
                 lamp: lamp(clear),
                 kind: Kind::Snapshot,
                 misses: bp(misses),
@@ -753,7 +1192,9 @@ pub fn beatoraja_with_refresh(root: &Path, profile: &str, force: bool) -> Result
                 bmz_rule: None,
                 bmz_input: None,
             },
-        ));
+        );
+        course_title(&mut play, &hash, course);
+        out.plays.push(play);
     }
     let mut recorded_attempts = HashSet::new();
     let datalog = dir.join("scoredatalog.db");
@@ -836,16 +1277,22 @@ pub fn beatoraja_with_refresh(root: &Path, profile: &str, force: bool) -> Result
                 continue;
             }
             let notes = meta.get(&hash).map_or(0, |m| m.notes);
-            out.plays.push(make_play(
+            let course = courses.get(&hash).filter(|course| course.chart_count > 1);
+            let max_score = if notes > 0 {
+                notes * 2
+            } else {
+                course.map_or(0, |course| course.max_score)
+            };
+            let mut play = make_play(
                 &meta,
                 RecordedScore {
                     source: Source::Beatoraja,
                     id: format!("update:{hash}:{mode}:{at}:{id}"),
-                    chart: hash,
+                    chart: hash.clone(),
                     variant: format!("LN mode {mode}"),
                     at,
                     score: Some(score),
-                    max: notes * 2,
+                    max: max_score,
                     lamp: lamp(clear),
                     kind: Kind::Update,
                     misses: bp(misses),
@@ -853,7 +1300,9 @@ pub fn beatoraja_with_refresh(root: &Path, profile: &str, force: bool) -> Result
                     bmz_rule: None,
                     bmz_input: None,
                 },
-            ));
+            );
+            course_title(&mut play, &hash, course);
+            out.plays.push(play);
         }
     }
     out.notices.push(
@@ -879,6 +1328,7 @@ mod tests {
             Ok(Catalog {
                 meta: HashMap::new(),
                 hashes: HashMap::new(),
+                courses: HashMap::new(),
                 charts: vec![],
                 notices: vec![],
             })
@@ -911,5 +1361,142 @@ mod tests {
         assert_eq!(column(&db, "score_history", "device_type").unwrap(), "NULL");
         assert_eq!(beatoraja_options(Some(2)), "1P RANDOM");
         assert_eq!(beatoraja_options(Some(21)), "1P MIRROR / 2P RANDOM");
+    }
+
+    #[test]
+    fn imports_bmz_course_attempts_and_skips_replay_only_rows() -> Result<()> {
+        let db = rusqlite::Connection::open_in_memory()?;
+        db.execute_batch(
+            "CREATE TABLE course_scores (
+                id INTEGER PRIMARY KEY, course_hash TEXT, course_key TEXT, title TEXT,
+                kind TEXT, chart_sha256s_json TEXT, played_at INTEGER, ex_score INTEGER,
+                max_ex_score INTEGER, clear_type TEXT, gauge_type TEXT, bp INTEGER,
+                course_failed INTEGER, course_clear INTEGER, rule_mode TEXT,
+                ln_policy TEXT, replay_only INTEGER, arrange TEXT
+            );",
+        )?;
+        let hashes = format!("[\"{}\",\"{}\"]", "a".repeat(64), "b".repeat(64));
+        db.execute(
+            "INSERT INTO course_scores VALUES (1,'course-hash','course-key','Test Course','dan',?1,100,1200,2000,'Hard','Hard',3,0,1,'Beatoraja','ForceLn',0,'MIRROR')",
+            rusqlite::params![hashes],
+        )?;
+        db.execute(
+            "INSERT INTO course_scores VALUES (2,'replay-hash','replay-key','Replay Course','course',?1,101,1900,2000,'Hard','Hard',0,0,1,'Beatoraja','ForceLn',1,'')",
+            rusqlite::params![hashes],
+        )?;
+
+        let mut imported = Import::default();
+        import_bmz_course_scores(Path::new("."), &db, &HashMap::new(), &mut imported)?;
+        assert_eq!(imported.plays.len(), 1);
+        let play = &imported.plays[0];
+        assert!(play.is_course());
+        assert_eq!(play.course_stage_count(), Some(2));
+        assert_eq!(play.title, "Test Course");
+        assert_eq!(play.score, Some(1200));
+        assert_eq!(play.max_score, Some(2000));
+        assert_eq!(play.accuracy, Some(60.0));
+        assert_eq!(play.misses, Some(3));
+        assert_eq!(play.bmz_rule, Some(BmzRule::Beatoraja));
+        assert_eq!(play.kind, Kind::Attempt);
+        Ok(())
+    }
+
+    #[test]
+    fn imports_course_scores_from_the_legacy_bmz_library_database() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!(
+            "rhythstats-bms-legacy-course-test-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir)?;
+        let library = rusqlite::Connection::open(dir.join("library.db"))?;
+        library.execute_batch(
+            "CREATE TABLE courses (id INTEGER PRIMARY KEY, course_key TEXT, title TEXT, kind TEXT);
+             CREATE TABLE course_entries (course_id INTEGER, position INTEGER);
+             CREATE TABLE course_scores (
+                id INTEGER PRIMARY KEY, course_id INTEGER, ex_score INTEGER, max_ex_score INTEGER,
+                clear_type TEXT, gauge_type TEXT, bp INTEGER, course_failed INTEGER,
+                course_clear INTEGER, played_at INTEGER, arrange TEXT
+             );
+             INSERT INTO courses VALUES (4,'legacy-key','Legacy Course','course');
+             INSERT INTO course_entries VALUES (4,0);
+             INSERT INTO course_entries VALUES (4,1);
+             INSERT INTO course_scores VALUES (9,4,900,1800,'Normal','Normal',8,0,1,200,'RANDOM');",
+        )?;
+        drop(library);
+        let scores = rusqlite::Connection::open_in_memory()?;
+        let mut imported = Import::default();
+        import_bmz_course_scores(&dir, &scores, &HashMap::new(), &mut imported)?;
+        assert_eq!(imported.plays.len(), 1);
+        let play = &imported.plays[0];
+        assert_eq!(play.title, "Legacy Course");
+        assert_eq!(play.course_stage_count(), Some(2));
+        assert_eq!(play.chart, course_chart_id(2, "legacy:4:legacy-key"));
+        assert_eq!(play.score, Some(900));
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
+    #[test]
+    fn matches_beatoraja_course_hashes_to_course_metadata() {
+        let first = "a".repeat(64);
+        let second = "b".repeat(64);
+        let meta = HashMap::from([
+            (
+                first.clone(),
+                Meta {
+                    mode: "7K".into(),
+                    notes: 100,
+                    ..Default::default()
+                },
+            ),
+            (
+                second.clone(),
+                Meta {
+                    mode: "7K".into(),
+                    notes: 120,
+                    ..Default::default()
+                },
+            ),
+        ]);
+        let courses = Value::Array(vec![serde_json::json!({
+            "name": "Test Dan",
+            "hash": [{"sha256": first}, {"sha256": second}],
+        })]);
+        let mut indexed = HashMap::new();
+        add_course_meta(&courses, &HashMap::new(), &meta, &mut indexed);
+        let identity = format!("{}{}", "a".repeat(64), "b".repeat(64));
+        let course = indexed.get(&identity).unwrap();
+        assert_eq!(course.title, "Test Dan");
+        assert_eq!(course.chart_count, 2);
+        assert_eq!(course.mode, "7K");
+        assert_eq!(course.max_score, 440);
+
+        assert_eq!(course_stage_count(&identity), Some(2));
+        assert_eq!(course_stage_count(&"c".repeat(64)), None);
+        assert_eq!(course_stage_count(&format!("{}x", "d".repeat(64))), None);
+
+        let empty_meta = HashMap::new();
+        let mut named_play = make_play(
+            &empty_meta,
+            RecordedScore {
+                source: Source::Beatoraja,
+                id: "best".into(),
+                chart: identity.clone(),
+                variant: String::new(),
+                at: 100,
+                score: Some(1000),
+                max: course.max_score,
+                lamp: None,
+                kind: Kind::Snapshot,
+                misses: None,
+                options: String::new(),
+                bmz_rule: None,
+                bmz_input: None,
+            },
+        );
+        course_title(&mut named_play, &identity, Some(course));
+        assert_eq!(named_play.chart, course_chart_id(2, &identity));
+        assert_eq!(named_play.title, "Test Dan");
+        assert!(named_play.is_course());
     }
 }

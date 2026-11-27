@@ -836,7 +836,7 @@ impl Dashboard {
                         || "—".into(),
                         |l| l.iter().cloned().collect::<Vec<_>>().join("  "),
                     ),
-                title: play.title.clone(),
+                title: chart_title(play, lang),
                 keys,
                 accuracy: supplemental_score(play),
                 metadata: [
@@ -1183,7 +1183,7 @@ impl Dashboard {
                                 let mut details = column()
                                     .min_w_0()
                                     .flex_1()
-                                    .child(div().child(chart_title(play)))
+                                    .child(div().child(chart_title(play, lang)))
                                     .child(muted(metadata).truncate());
                                 let options = if !play.options.is_empty() {
                                     &play.options
@@ -1271,7 +1271,9 @@ impl Dashboard {
             .data
             .plays
             .iter()
-            .filter(|play| self.bmz_stats.matches(self.stats_filter, play))
+            .filter(|play| {
+                !play.is_course() && self.bmz_stats.matches(self.stats_filter, play)
+            })
         {
             if !play.mode.is_empty() {
                 modes.insert(play.mode.as_str());
@@ -2360,6 +2362,7 @@ fn history_levels<'a>(
     }
     let wanted = visible
         .iter()
+        .filter(|play| !play.is_course())
         .map(|play| history_key(play.source, &play.chart))
         .collect::<HashSet<_>>();
     let mut result = HashMap::<_, BTreeSet<_>>::new();
@@ -2658,8 +2661,22 @@ fn mode_columns(play: &Play) -> (&str, String) {
     }
 }
 
-fn chart_title(play: &Play) -> String {
-    if play.source == Source::Osu && !play.level.is_empty() {
+fn chart_title(play: &Play, language: Language) -> String {
+    if play.is_course() {
+        if play.title.is_empty() {
+            if let Some(count) = play.course_stage_count() {
+                let count = count.to_string();
+                language.format(
+                    "名称不明のコース（{count}譜面）",
+                    &[("count", &count)],
+                )
+            } else {
+                language.text("名称不明のコース").to_owned()
+            }
+        } else {
+            format!("{}  [{}]", play.title, language.text("コース"))
+        }
+    } else if play.source == Source::Osu && !play.level.is_empty() {
         format!("{}  [{}]", play.title, play.level)
     } else {
         play.title.clone()

@@ -9,7 +9,7 @@ use std::{
 use walkdir::WalkDir;
 
 // Bump when import semantics change, so cached results from older versions are refreshed.
-const VERSION: &str = "import-inputs-v1";
+const VERSION: &str = "import-inputs-v2";
 
 struct Stamp(Sha256);
 
@@ -117,7 +117,12 @@ fn catalog_inputs(stamp: &mut Stamp, source: Source, root: &Path) -> Option<()> 
             stamp.sqlite(&root.join("songdata.db"))?;
             stamp.files(
                 &root.join("table"),
-                |p| extension(p, "bmt"),
+                |p| extension(p, "bmt") || extension(p, "json"),
+                |_, _| Some(()),
+            )?;
+            stamp.files(
+                &root.join("course"),
+                |p| extension(p, "json"),
                 |_, _| Some(()),
             )
         }
