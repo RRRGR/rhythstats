@@ -326,12 +326,16 @@ impl Dashboard {
             "プレーを検出中"
         };
         let status = row()
-            .px_2()
             .gap_2()
             .when(self.loading, |row| {
                 row.child(self.spinner("sidebar-spinner"))
             })
             .child(muted(self.t(status)));
+        let status = column()
+            .px_2()
+            .gap_1()
+            .child(status)
+            .children(self.data.running.iter().map(|source| muted(source.label())));
         side.child(div().flex_1()).child(status).child(
             button("refresh", 0, self.t("再読み込み"), false).on_click(cx.listener(
                 |state, _, _, cx| {
