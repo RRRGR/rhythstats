@@ -376,6 +376,14 @@ pub fn japan_time(at: i64) -> Option<DateTime<FixedOffset>> {
     Some(DateTime::from_timestamp(at, 0)?.with_timezone(&FixedOffset::east_opt(9 * 3600)?))
 }
 
+/// Unix timestamp at the start of a date in Japan time.
+pub fn japan_day_start(date: NaiveDate) -> Option<i64> {
+    date.and_hms_opt(0, 0, 0)?
+        .and_utc()
+        .timestamp()
+        .checked_sub(9 * 3600)
+}
+
 pub fn today() -> NaiveDate {
     japan_time(Utc::now().timestamp())
         .expect("current time in JST")
@@ -435,10 +443,16 @@ pub fn suggest_sessions(data: &[&Play], date: NaiveDate) -> Vec<ReviewRange> {
     attempts
         .chunk_by(|earlier, later| later.0 - earlier.0 <= 60 * 60)
         .filter_map(|session| {
-            let &(start, first_day) = session.first()?;
+            let &(_, first_day) = session.first()?;
             let &(end, last_day) = session.last()?;
-            (first_day != last_day && session.iter().any(|&(_, day)| day == date))
-                .then_some(ReviewRange::Timestamps { start, end })
+            if first_day != last_day && session.iter().any(|&(_, day)| day == date) {
+                Some(ReviewRange::Timestamps {
+                    start: japan_day_start(first_day)?,
+                    end,
+                })
+            } else {
+                None
+            }
         })
         .collect()
 }
@@ -787,23 +801,40 @@ mod tests {
             sessions,
             vec![
                 ReviewRange::Timestamps {
-                    start: midnight - 1800,
+                    start: -9 * 3600,
                     end: midnight + 1800
                 },
                 ReviewRange::Timestamps {
-                    start: midnight + 84600,
+                    start: midnight,
                     end: midnight + 86401
                 },
             ]
         );
         assert_eq!(summarize_range(&refs, &sessions[0]).attempts, 2);
-        assert_eq!(updates_for_range(&refs, &sessions[1], false).len(), 2);
+        assert_eq!(updates_for_range(&refs, &sessions[1], false).len(), 4);
         assert!(!sessions[0].contains(midnight + 1801));
         assert!(sessions[0].contains(midnight - 1800));
         assert!(sessions[0].contains(midnight + 1800));
         assert_eq!(
+            suggest_sessions(&refs, NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()),
+            vec![sessions[0].clone()]
+        );
+        assert_eq!(
             suggest_sessions(&refs, NaiveDate::from_ymd_opt(1970, 1, 3).unwrap()).len(),
             1
         );
+
+        // Earlier plays on the starting day are included, but the prior day is not.
+        let day_plus_data = [
+            make_play(-9 * 3600 - 1, "A", 10, Kind::Attempt),
+            make_play(-9 * 3600, "A", 20, Kind::Attempt),
+            make_play(midnight - 1800, "A", 50, Kind::Attempt),
+            make_play(midnight + 1800, "A", 60, Kind::Attempt),
+        ];
+        let day_plus_refs = day_plus_data.iter().collect::<Vec<_>>();
+        let range = &suggest_sessions(&day_plus_refs, date)[0];
+        assert!(!range.contains(-9 * 3600 - 1));
+        assert!(range.contains(-9 * 3600));
+        assert_eq!(summarize_range(&day_plus_refs, range).attempts, 3);
     }
 }

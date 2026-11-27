@@ -3,8 +3,9 @@ use crate::{
     i18n::Language,
     image_export::{self, ImageData, ImageRow, StatsImageRow, StatsLamp},
     model::{
-        japan_time, suggest_sessions, summarize_range, today, updates_for_range, BmzInput, BmzRule,
-        Chart, Config, DailyUpdate, Kind, Play, ReviewRange, SdvxMode, Source, StatsGame,
+        japan_day_start, japan_time, suggest_sessions, summarize_range, today, updates_for_range,
+        BmzInput, BmzRule, Chart, Config, DailyUpdate, Kind, Play, ReviewRange, SdvxMode, Source,
+        StatsGame,
     },
     sdvx_reports, startup,
     stats::{self, BmzFilter, Filter},
@@ -521,22 +522,33 @@ impl Dashboard {
                     );
                 }
             }
-            if let Some(at) = attempts()
-                .filter(|at| ReviewRange::Date(self.date).contains(*at))
-                .max()
+            let day = ReviewRange::Date(self.date);
+            let bounds =
+                japan_day_start(self.date).zip(self.date.succ_opt().and_then(japan_day_start));
+            if let Some((start, next_day)) =
+                bounds.filter(|_| attempts().any(|at| day.contains(at)))
             {
                 controls = controls.child(
                     button("manual-session", 0, self.t("範囲を手動で選ぶ"), false).on_click(
                         cx.listener(move |state, _, _, cx| {
-                            state.select_session(Some((at, at)), cx)
+                            state.select_session(Some((start, next_day - 1)), cx)
                         }),
                     ),
                 );
             }
             return controls;
         };
-        let previous = |boundary| attempts().filter(|at| *at < boundary).max();
-        let next = |boundary| attempts().filter(|at| *at > boundary).min();
+        let day_end = japan_time(start)
+            .and_then(|time| time.date_naive().succ_opt())
+            .and_then(japan_day_start)
+            .map(|at| at - 1);
+        let previous =
+            day_end.and_then(|day_end| attempts().filter(|at| day_end < *at && *at < end).max());
+        let (previous_label, previous) = match previous {
+            Some(at) => ("終了を前の曲へ", Some(at)),
+            None => ("翌日以降を外す", day_end.filter(|at| *at < end)),
+        };
+        let next = attempts().filter(|at| *at > end).min();
         controls = controls
             .child(muted(format!(
                 "{}  {}",
@@ -548,30 +560,19 @@ impl Dashboard {
                     .on_click(cx.listener(|state, _, _, cx| state.select_session(None, cx))),
             );
         controls.children(
-            [
-                ("開始を前の曲へ", previous(start).map(|at| (at, end))),
-                (
-                    "開始を次の曲へ",
-                    next(start).filter(|at| *at <= end).map(|at| (at, end)),
-                ),
-                (
-                    "終了を前の曲へ",
-                    previous(end)
-                        .filter(|at| *at >= start)
-                        .map(|at| (start, at)),
-                ),
-                ("終了を次の曲へ", next(end).map(|at| (start, at))),
-            ]
-            .into_iter()
-            .enumerate()
-            .filter_map(|(index, (label, range))| {
-                let range = range?;
-                Some(
-                    button("session-boundary", index, self.t(label), false).on_click(
-                        cx.listener(move |state, _, _, cx| state.select_session(Some(range), cx)),
-                    ),
-                )
-            }),
+            [(previous_label, previous), ("終了を次の曲へ", next)]
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, (label, end))| {
+                    let end = end?;
+                    Some(
+                        button("session-boundary", index, self.t(label), false).on_click(
+                            cx.listener(move |state, _, _, cx| {
+                                state.select_session(Some((start, end)), cx)
+                            }),
+                        ),
+                    )
+                }),
         )
     }
 
