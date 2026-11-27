@@ -18,7 +18,7 @@ mod activity;
 #[path = "bms_online.rs"]
 mod online;
 
-pub use online::refresh_tables;
+pub use online::{default_charts, refresh_tables};
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct Meta {
@@ -30,7 +30,7 @@ struct Meta {
     length_ms: Option<i64>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Default, Serialize, Deserialize)]
 struct Catalog {
     meta: HashMap<String, Meta>,
     #[serde(default)]

@@ -169,12 +169,8 @@ fn read_source(
     }
 }
 
-fn refresh_difficulty_tables(config: &Config) -> Option<Receiver<Vec<String>>> {
-    let bms = !config.bmz.as_os_str().is_empty() || !config.beatoraja.as_os_str().is_empty();
+fn refresh_difficulty_tables(config: &Config) -> Receiver<Vec<String>> {
     let ksm = !config.ksm.as_os_str().is_empty();
-    if !(bms || ksm) {
-        return None;
-    }
     let config = config.clone();
     let (output, result) = mpsc::channel();
     if ksm {
@@ -188,12 +184,10 @@ fn refresh_difficulty_tables(config: &Config) -> Option<Receiver<Vec<String>>> {
             let _ = output.send(errors);
         });
     }
-    if bms {
-        std::thread::spawn(move || {
-            let _ = output.send(bms::refresh_tables(&config));
-        });
-    }
-    Some(result)
+    std::thread::spawn(move || {
+        let _ = output.send(bms::refresh_tables(&config));
+    });
+    result
 }
 
 // The helper and our capture can observe the same result a few seconds apart.
@@ -375,6 +369,9 @@ fn load_saved(store: &Store, config: &Config, data: &mut Data) -> Result<()> {
             Err(error) => state.error = Some(format!("{error:#}")),
         }
     }
+    if config.bmz.as_os_str().is_empty() && config.beatoraja.as_os_str().is_empty() {
+        all_charts.extend(bms::default_charts());
+    }
     all_plays.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.id.cmp(&b.id)));
     let bms_activity = store.player_activity(&scope(config, Source::Beatoraja))?;
     data.activity = Arc::new(crate::activity::ActivityIndex::build(
@@ -420,12 +417,14 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
     let mut saved_config = None;
     let mut preferences_changed = false;
     loop {
+        let mut reload = false;
         if let Some(receiver) = &table_refresh {
             match receiver.try_recv() {
                 Ok(errors) => {
                     table_errors.extend(errors);
                     next_scan = true;
                     force = true;
+                    reload = true;
                 }
                 Err(mpsc::TryRecvError::Disconnected) => table_refresh = None,
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -433,7 +432,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
         }
         if table_refresh_requested && table_refresh.is_none() {
             table_refresh_requested = false;
-            table_refresh = refresh_difficulty_tables(&config);
+            table_refresh = Some(refresh_difficulty_tables(&config));
             table_errors.clear();
         }
         if load_scope {
@@ -464,7 +463,6 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
         let now = Utc::now().timestamp();
         let mut changed =
             next_scan || running != previous || std::mem::take(&mut preferences_changed);
-        let mut reload = false;
         let checking = next_scan
             || !pending_review.is_empty()
             || (periodic && (!running.is_empty() || !config.sdvx_path.as_os_str().is_empty()));

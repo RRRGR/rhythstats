@@ -26,6 +26,40 @@ struct Table {
     entries: Vec<Entry>,
 }
 
+const DEFAULT_CACHE_KEY: &str = "bms-online-default";
+const DEFAULT_URLS: &[&str] = &[
+    "https://classmaterma.github.io/4UE/table.html",
+    "https://classmaterma.github.io/8UE/table.html",
+    "https://classmaterma.github.io/UE/table.html",
+    "https://darksabun.club/table/archive/insane1/",
+    "https://darksabun.club/table/archive/normal1/",
+    "https://deltabms.yaruki0.net/table/data/dpdelta_head.json",
+    "https://deltabms.yaruki0.net/table/data/insane_head.json",
+    "https://egret9.github.io/Scramble/",
+    "https://hibyethere.github.io/table/",
+    "https://ladymade-star.github.io/luminous/",
+    "https://lets-go-time-hell.github.io/Delay-joy-table/",
+    "https://lets-go-time-hell.github.io/code-stream-table/",
+    "http://minddnim.web.fc2.com/sara/3rd_hard/bms_sara_3rd_hard.html",
+    "https://monibms.github.io/Dystopia/dystopia.html",
+    "https://mplwtch.github.io/Solomon/",
+    "https://pmsdifficulty.xxxxxxxx.jp/PMSdifficulty.html",
+    "https://pmsdifficulty.xxxxxxxx.jp/_pastoral_insane_table.html",
+    "https://pmsdifficulty.xxxxxxxx.jp/_pastoral_upper.html",
+    "https://pmsdifficulty.xxxxxxxx.jp/insane_PMSdifficulty.html",
+    "https://rattoto10.jounin.jp/table.html",
+    "https://rattoto10.jounin.jp/table_insane.html",
+    "https://rattoto10.jounin.jp/table_overjoy.html",
+    "https://stellabms.xyz/dp/table.html",
+    "https://stellabms.xyz/dpst/table.html",
+    "https://stellabms.xyz/sl/table.html",
+    "https://stellabms.xyz/sl/table_rec.html",
+    "https://stellabms.xyz/sn/table.html",
+    "https://stellabms.xyz/so/table.html",
+    "https://stellabms.xyz/st/table.html",
+    "https://stellabms.xyz/st/table_rec.html",
+];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct TableAddress {
     primary: String,
@@ -201,45 +235,53 @@ fn load_table(address: &str) -> Result<Table> {
 }
 
 pub fn refresh_tables(config: &Config) -> Vec<String> {
-    let mut errors = Vec::new();
     let beatoraja = (!config.beatoraja.as_os_str().is_empty())
         .then(|| cache_key(Source::Beatoraja, &config.beatoraja));
-    if !config.bmz.as_os_str().is_empty() {
+    let bmz = (!config.bmz.as_os_str().is_empty()).then(|| {
         let root = bmz_root(&config.bmz);
-        let bmz = cache_key(Source::Bmz, &root);
-        match discover_bmz(&root) {
+        let key = cache_key(Source::Bmz, &root);
+        (root, key)
+    });
+    let defaults = DEFAULT_URLS
+        .iter()
+        .map(|&url| TableAddress::from(url.to_owned()))
+        .collect();
+    // Reuse matching downloads from the player caches when upgrading offline.
+    let previous = std::iter::once(DEFAULT_CACHE_KEY)
+        .chain(bmz.iter().map(|(_, key)| key.as_str()))
+        .chain(beatoraja.as_deref());
+    let mut errors = refresh(defaults, previous, &[DEFAULT_CACHE_KEY]);
+    if let Some((root, key)) = &bmz {
+        match discover_bmz(root) {
             Ok(urls) if !urls.is_empty() => {
                 // BMZ's registered locations take precedence for the shared BMS view.
-                let keys: Vec<_> = std::iter::once(bmz).chain(beatoraja).collect();
-                return refresh_registered(urls, &keys);
+                let keys: Vec<_> = std::iter::once(key.as_str())
+                    .chain(beatoraja.as_deref())
+                    .collect();
+                errors.extend(refresh_registered(urls, &keys));
+                return errors;
             }
-            Ok(_) => errors.extend(refresh_registered(default_urls(), &[bmz])),
+            Ok(_) => errors.extend(refresh_registered(Vec::new(), &[key])),
             Err(error) => errors.push(format!("BMZ Player: {error:#}")),
         }
     }
-    if let Some(key) = beatoraja {
+    if let Some(key) = beatoraja.as_deref() {
         match discover_beatoraja(&config.beatoraja) {
-            Ok(urls) if !urls.is_empty() => {
+            Ok(urls) => {
                 errors.extend(refresh_registered(
                     urls.into_iter().map(TableAddress::from).collect(),
                     &[key],
                 ));
             }
-            Ok(_) => errors.extend(refresh_registered(default_urls(), &[key])),
             Err(error) => errors.push(format!("beatoraja: {error:#}")),
         }
     }
     errors
 }
 
-fn default_urls() -> Vec<TableAddress> {
-    [
-        "https://stellabms.xyz/sl/table.html",
-        "https://stellabms.xyz/st/table.html",
-    ]
-    .into_iter()
-    .map(|url| TableAddress::from(url.to_owned()))
-    .collect()
+fn refresh_registered(mut urls: Vec<TableAddress>, keys: &[&str]) -> Vec<String> {
+    urls.retain(|address| !DEFAULT_URLS.contains(&address.primary.as_str()));
+    refresh(urls, keys.iter().copied(), keys)
 }
 
 fn load_registered(address: &TableAddress, load: impl Fn(&str) -> Result<Table>) -> Result<Table> {
@@ -251,13 +293,17 @@ fn load_registered(address: &TableAddress, load: impl Fn(&str) -> Result<Table>)
     })
 }
 
-fn refresh_registered(mut urls: Vec<TableAddress>, keys: &[String]) -> Vec<String> {
+fn refresh<'a>(
+    mut urls: Vec<TableAddress>,
+    previous_keys: impl IntoIterator<Item = &'a str>,
+    keys: &[&str],
+) -> Vec<String> {
     let mut errors = Vec::new();
     urls.sort_by(|left, right| left.primary.cmp(&right.primary));
     urls.dedup_by(|left, right| left.primary == right.primary);
-    let previous: Vec<HashMap<String, Table>> = keys
-        .iter()
-        .filter_map(|key| super::super::table_download::read_cache(key))
+    let previous: Vec<HashMap<String, Table>> = previous_keys
+        .into_iter()
+        .filter_map(super::super::table_download::read_cache)
         .collect();
     let mut cached: HashMap<String, Table> = urls
         .iter()
@@ -306,9 +352,20 @@ fn refresh_registered(mut urls: Vec<TableAddress>, keys: &[String]) -> Vec<Strin
 }
 
 pub(super) fn merge(catalog: &mut Catalog, source: Source, root: &Path) {
-    let cached: HashMap<String, Table> =
+    let mut cached: HashMap<String, Table> =
         super::super::table_download::read_cache(&cache_key(source, root)).unwrap_or_default();
+    cached.extend(cached_defaults());
     merge_tables(catalog, source, cached);
+}
+
+fn cached_defaults() -> HashMap<String, Table> {
+    super::super::table_download::read_cache(DEFAULT_CACHE_KEY).unwrap_or_default()
+}
+
+pub fn default_charts() -> Vec<crate::model::Chart> {
+    let mut catalog = Catalog::default();
+    merge_tables(&mut catalog, Source::Beatoraja, cached_defaults());
+    catalog.charts
 }
 
 fn merge_tables(catalog: &mut Catalog, source: Source, cached: HashMap<String, Table>) {
