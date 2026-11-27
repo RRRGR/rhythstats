@@ -538,7 +538,11 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             }
         }
         let capture = ksm_tracker
-            .scan(&config.ksm, running.contains(&Source::Ksm), &data.charts)
+            .scan(
+                &config.ksm,
+                config.ksm_capture && running.contains(&Source::Ksm),
+                &data.charts,
+            )
             .and_then(|()| {
                 if let Some(play) = &ksm_tracker.pending {
                     reload |= store.record_attempt(&scope(&config, Source::Ksm), play)?;

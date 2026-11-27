@@ -2119,6 +2119,24 @@ impl Dashboard {
                         })),
                 );
             }
+            if source == Source::Ksm {
+                item = item.child(
+                    button(
+                        "ksm-capture",
+                        0,
+                        self.t(if self.config.ksm_capture {
+                            "結果画面 OCR オン"
+                        } else {
+                            "結果画面 OCR オフ"
+                        }),
+                        self.config.ksm_capture,
+                    )
+                    .on_click(cx.listener(|state, _, _, cx| {
+                        state.config.ksm_capture = !state.config.ksm_capture;
+                        cx.notify();
+                    })),
+                );
+            }
             if source == Source::Djmax {
                 item = item
                     .child(
