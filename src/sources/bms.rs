@@ -1,7 +1,5 @@
 use super::open_sqlite;
-use crate::model::{
-    course_chart_id, BmzInput, BmzRule, Chart, Import, Kind, Lamp, Play, Source,
-};
+use crate::model::{course_chart_id, BmzInput, BmzRule, Chart, Import, Kind, Lamp, Play, Source};
 use anyhow::{Context, Result};
 use flate2::read::GzDecoder;
 use serde::{Deserialize, Serialize};
@@ -131,10 +129,8 @@ fn cached_catalog_in(
 
 fn course_stage_count(hash: &str) -> Option<usize> {
     let count = hash.len() / 64;
-    (count > 1
-        && hash.len() % 64 == 0
-        && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
-    .then_some(count)
+    (count > 1 && hash.len() % 64 == 0 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .then_some(count)
 }
 
 fn add_course_meta(

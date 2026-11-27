@@ -344,14 +344,8 @@ mod tests {
 
         let mut course = play(Source::Bmz, "course:2:abc", 99.0, 10);
         course.chart = "course:2:abc".into();
-        assert!(difficulties(
-            &[],
-            &[course],
-            Filter::Bms,
-            BmzFilter::default(),
-            "",
-            "",
-        )
-        .is_empty());
+        assert!(
+            difficulties(&[], &[course], Filter::Bms, BmzFilter::default(), "", "",).is_empty()
+        );
     }
 }
