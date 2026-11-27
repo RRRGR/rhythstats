@@ -128,6 +128,10 @@ DJMAX のライブ取り込みでは結果画面を数秒間表示してくだ�
 
 Windows の MSVC 向け Rust stable、Visual Studio の C++ ツールチェーンと Windows SDK が必要です。
 
+この作業フォルダーでは、リポジトリ直下から `.\cargo-local.cmd build --locked --release` でビルドできます。新しい PowerShell でも PATH の設定は不要です。以下のコマンドも先頭の `cargo` を `.\cargo-local.cmd` に置き換えて実行できます。
+
+ローカル用の Rust 本体は Git の管理対象外です。新しくクローンした環境では、インストール済みの Cargo で以下のコマンドを実行するか、Windows MSVC 向け Rust stable のツールチェーン一式を `.toolchain\stable-x86_64-pc-windows-msvc\` に配置してラッパーを使ってください。
+
 ```powershell
 cargo build --locked --release
 cargo test --locked
