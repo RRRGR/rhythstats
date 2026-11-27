@@ -271,6 +271,7 @@ mod tests {
             symbol: "sl".into(),
         };
         let play = |source, id: &str, accuracy, rank| Play {
+            previous_best: None,
             source,
             id: format!("{id}-{accuracy}"),
             chart: id.into(),

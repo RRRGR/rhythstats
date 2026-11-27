@@ -355,6 +355,7 @@ fn make_play(meta: &HashMap<String, Meta>, record: RecordedScore) -> Play {
     } = record;
     let m = meta.get(&chart).cloned().unwrap_or_default();
     Play {
+        previous_best: None,
         source,
         id,
         chart,

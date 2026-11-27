@@ -330,6 +330,7 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
                           max_score: Option<i64>,
                           accuracy: Option<f64>,
                           lamp: Option<Lamp>| Play {
+                previous_best: None,
                 source: Source::Ksm,
                 id,
                 chart: chart.clone(),

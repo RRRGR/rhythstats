@@ -74,6 +74,12 @@ pub struct Lamp {
     pub name: String,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PreviousBest {
+    pub score: Option<f64>,
+    pub lamp: Option<Lamp>,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum BmzRule {
     Beatoraja,
@@ -138,6 +144,8 @@ impl std::fmt::Display for ChartScore {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Play {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_best: Option<PreviousBest>,
     pub source: Source,
     pub id: String,
     pub chart: String,
@@ -436,11 +444,30 @@ pub fn daily_updates_for_dates<'a>(
         let lamp = play.lamp.as_ref();
         let misses = play.misses.filter(|value| *value >= 0);
         let first = include_first && !best.seen;
+        let prior_score = play
+            .previous_best
+            .as_ref()
+            .map_or(best.score, |prior| prior.score);
+        let prior_lamp = play
+            .previous_best
+            .as_ref()
+            .map_or(best.lamp, |prior| prior.lamp.as_ref());
+        let score_first = if play.previous_best.is_some() {
+            include_first && prior_score.is_none()
+        } else {
+            first
+        };
+        let lamp_first = if play.previous_best.is_some() {
+            include_first && prior_lamp.is_none()
+        } else {
+            first
+        };
         let score_update = score.and_then(|new| {
-            (best.score.is_some_and(|old| new > old) || first).then_some((best.score, new))
+            (prior_score.is_some_and(|old| new > old) || score_first).then_some((prior_score, new))
         });
         let lamp_update = lamp.and_then(|new| {
-            (best.lamp.is_some_and(|old| new.rank > old.rank) || first).then_some((best.lamp, new))
+            (prior_lamp.is_some_and(|old| new.rank > old.rank) || lamp_first)
+                .then_some((prior_lamp, new))
         });
         let miss_update = misses.and_then(|new| {
             (best.misses.is_some_and(|old| new < old) || first).then_some((best.misses, new))
@@ -476,6 +503,8 @@ pub fn summarize(data: &[&Play], date: NaiveDate) -> Review {
     let mut current = BTreeMap::<_, (Option<f64>, Option<i32>)>::new();
     let mut known_charts = BTreeSet::new();
     let mut charts_played = BTreeSet::new();
+    let mut improved_scores = BTreeSet::new();
+    let mut improved_lamps = BTreeSet::new();
     let mut review = Review::default();
     for play in data {
         let Some(day) = play.at.and_then(japan_time).map(|at| at.date_naive()) else {
@@ -486,6 +515,23 @@ pub fn summarize(data: &[&Play], date: NaiveDate) -> Review {
         }
         let chart = (play.source, play.chart.as_str());
         let records = if day == date {
+            if let Some(prior) = &play.previous_best {
+                if play
+                    .metric()
+                    .zip(prior.score)
+                    .is_some_and(|(new, old)| new > old)
+                {
+                    improved_scores.insert(chart);
+                }
+                if play
+                    .lamp
+                    .as_ref()
+                    .zip(prior.lamp.as_ref())
+                    .is_some_and(|(new, old)| new.rank > old.rank)
+                {
+                    improved_lamps.insert(chart);
+                }
+            }
             match play.kind {
                 Kind::Attempt => {
                     review.attempts += 1;
@@ -510,8 +556,6 @@ pub fn summarize(data: &[&Play], date: NaiveDate) -> Review {
         }
         best.1 = best.1.max(play.lamp.as_ref().map(|lamp| lamp.rank));
     }
-    let mut improved_scores = BTreeSet::new();
-    let mut improved_lamps = BTreeSet::new();
     for (key, value) in current {
         if let Some(old) = prior.get(&key) {
             if matches!((old.0, value.0), (Some(a), Some(b)) if b > a) {
@@ -535,6 +579,7 @@ mod tests {
     #[test]
     fn daily_updates_compare_each_play_to_earlier_records() {
         let make_play = |at: i64, score, misses, rank, kind| Play {
+            previous_best: None,
             source: Source::Bmz,
             id: at.to_string(),
             chart: "chart".into(),
@@ -599,6 +644,7 @@ mod tests {
     #[test]
     fn jst_review_counts_one_chart_across_variants() {
         let make_play = |at, variant: &str, score, kind| Play {
+            previous_best: None,
             source: Source::Bmz,
             id: format!("{at}:{variant}"),
             chart: "chart".into(),

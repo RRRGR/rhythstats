@@ -396,6 +396,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
     let mut tracker = djmax::Tracker::default();
     let mut ksm_tracker = ksm_capture::Tracker::default();
     let mut ksm_capture_error = None;
+    let mut ksm_baselined = false;
     let mut sdvx_tracker = sdvx_capture::Tracker::default();
     let mut data = Data::default();
     let mut load_scope = true;
@@ -483,17 +484,33 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             {
                 continue;
             }
-            let result = import_source(&mut store, &config, source, now, false, force, |force| {
-                read_source(
-                    &config,
-                    source,
-                    &mut tracker,
-                    running.contains(&source),
-                    force,
-                )
-            })
+            // Attribute a saved best to this session only after reading its baseline.
+            // KSM may finish writing its score file as the process exits.
+            let watching_ksm = source == Source::Ksm
+                && ksm_baselined
+                && (running.contains(&source) || pending_review.contains_key(&source));
+            let result = import_source(
+                &mut store,
+                &config,
+                source,
+                now,
+                watching_ksm,
+                force,
+                |force| {
+                    read_source(
+                        &config,
+                        source,
+                        &mut tracker,
+                        running.contains(&source),
+                        force,
+                    )
+                },
+            )
             .map(|(updated, notices)| {
                 reload |= updated;
+                if source == Source::Ksm {
+                    ksm_baselined = true;
+                }
                 notices
             });
             if let Some(remaining) = pending_review.get_mut(&source) {
@@ -667,6 +684,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                             || config.ksm_profile != new_config.ksm_profile
                         {
                             ksm_tracker = ksm_capture::Tracker::default();
+                            ksm_baselined = false;
                         }
                         config = *new_config;
                         load_scope = true;

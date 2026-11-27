@@ -234,6 +234,7 @@ mod tests {
     use super::*;
     fn play(id: &str, score: i64, exscore: i64, rank: i32, kind: Kind) -> Play {
         Play {
+            previous_best: None,
             source: Source::Sdvx,
             id: id.into(),
             chart: "chart".into(),

@@ -2398,6 +2398,7 @@ mod history_level_tests {
     #[test]
     fn selected_symbols_match_bms_table_names_across_players() {
         let play = Play {
+            previous_best: None,
             source: Source::Beatoraja,
             id: "play".into(),
             chart: "hash".into(),

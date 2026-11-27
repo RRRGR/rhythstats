@@ -5,6 +5,7 @@ use serde_json::Value;
 #[derive(Debug, Clone)]
 pub struct ResultFrame {
     pub title: String,
+    pub native_title: Option<String>,
     pub artist: String,
     pub mode: String,
     pub level: String,
@@ -77,8 +78,8 @@ fn layouts(data: &Value) -> Vec<Layout> {
     });
     result
 }
-fn lines(data: &Value) -> Vec<Line<'_>> {
-    data.get("lines")
+fn lines<'a>(data: &'a Value, key: &str) -> Vec<Line<'a>> {
+    data.get(key)
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
@@ -122,13 +123,13 @@ fn normalized(s: &str) -> String {
 }
 fn banner_lamp(s: &str) -> Option<Lamp> {
     let s = normalized(s);
-    let (rank, name) = if s.contains("FAILED") {
+    let (rank, name) = if s.contains("FAILED") || s.contains("FRILED") {
         (1, "Failed")
     } else if s.contains("PERFECT") {
         (6, "Perfect")
     } else if s.contains("FULLCOMBO") {
         (5, "Full combo")
-    } else if s.contains("CLEAR") {
+    } else if s.contains("CLEAR") || s.contains("CLERR") {
         if s.contains("HARD") {
             (4, "Hard clear")
         } else if s.contains("EASY") {
@@ -144,27 +145,40 @@ fn banner_lamp(s: &str) -> Option<Lamp> {
         name: name.into(),
     })
 }
+fn label_end(text: &str, label: &str) -> Option<usize> {
+    let aliases: &[&str] = match label {
+        "CRITICAL" => &["CRITICAL", "CRITICRL"],
+        "NEAR" => &["NEAR", "NERR"],
+        "ERROR" => &["ERROR"],
+        _ => &[],
+    };
+    aliases
+        .iter()
+        .find_map(|alias| text.find(alias).map(|i| i + alias.len()))
+}
 fn has_label(lines: &[Line<'_>], layout: Layout, label: &str, y: f64) -> bool {
     lines.iter().any(|l| {
-        layout.panel(l, -155.0, y - 25.0, 120.0, y + 20.0) && normalized(l.text).contains(label)
+        layout.panel(l, -155.0, y - 25.0, 120.0, y + 20.0)
+            && label_end(&normalized(l.text), label).is_some()
     })
 }
 fn valid_result(lines: &[Line<'_>], layout: Layout) -> bool {
-    lines
-        .iter()
-        .any(|l| layout.banner(l) && banner_lamp(l.text).is_some())
-        && [
-            has_label(lines, layout, "CRITICAL", 194.0),
-            has_label(lines, layout, "NEAR", 248.0),
-            has_label(lines, layout, "ERROR", 302.0),
-        ]
-        .into_iter()
-        .filter(|x| *x)
-        .count()
-            >= 2
+    let labels = [
+        has_label(lines, layout, "CRITICAL", 194.0),
+        has_label(lines, layout, "NEAR", 248.0),
+        has_label(lines, layout, "ERROR", 302.0),
+    ]
+    .into_iter()
+    .filter(|x| *x)
+    .count();
+    labels == 3
+        || (labels >= 2
+            && lines
+                .iter()
+                .any(|l| layout.banner(l) && banner_lamp(l.text).is_some()))
 }
 pub fn is_result(data: &Value) -> bool {
-    let ls = lines(data);
+    let ls = lines(data, "lines");
     layouts(data).into_iter().any(|l| valid_result(&ls, l))
 }
 fn number(s: &str, max: i64) -> Option<i64> {
@@ -189,8 +203,8 @@ fn count(lines: &[Line<'_>], layout: Layout, label: &str, y: f64) -> Option<i64>
         .filter(|l| layout.panel(l, -150.0, y - 23.0, 220.0, y + 20.0))
         .find_map(|l| {
             let upper = l.text.to_ascii_uppercase();
-            if let Some(i) = upper.find(label) {
-                number(upper.get(i + label.len()..)?.trim(), 100_000)
+            if let Some(end) = label_end(&upper, label) {
+                number(upper.get(end..)?.trim(), 100_000)
             } else if layout.panel(l, 40.0, y - 23.0, 220.0, y + 20.0) {
                 number(l.text, 100_000)
             } else {
@@ -199,7 +213,8 @@ fn count(lines: &[Line<'_>], layout: Layout, label: &str, y: f64) -> Option<i64>
         })
 }
 pub fn parse(data: &Value) -> Option<ResultFrame> {
-    let ls = lines(data);
+    let ls = lines(data, "lines");
+    let native = lines(data, "native_lines");
     for layout in layouts(data) {
         if !valid_result(&ls, layout) {
             continue;
@@ -209,7 +224,14 @@ pub fn parse(data: &Value) -> Option<ResultFrame> {
                 .find(|l| layout.panel(l, x1, y1, x2, y2))
                 .map(|l| l.text)
         };
-        let Some(title) = pick(-220.0, -345.0, 255.0, -305.0).filter(|s| !s.is_empty()) else {
+        let native_title = native
+            .iter()
+            .find(|l| layout.panel(l, -220.0, -345.0, 255.0, -305.0) && !l.text.is_empty())
+            .map(|l| l.text);
+        let Some(title) = pick(-220.0, -345.0, 255.0, -305.0)
+            .filter(|s| !s.is_empty())
+            .or(native_title)
+        else {
             continue;
         };
         let artist = pick(-220.0, -305.0, 255.0, -275.0).unwrap_or("");
@@ -224,34 +246,52 @@ pub fn parse(data: &Value) -> Option<ResultFrame> {
         else {
             continue;
         };
-        let mode = pick(-200.0, 8.0, -95.0, 48.0)
-            .and_then(|s| {
-                let s = normalized(s);
+        let mode = ls
+            .iter()
+            .filter(|l| layout.panel(l, -220.0, -5.0, -95.0, 48.0))
+            .find_map(|line| {
+                let s = normalized(line.text);
                 ["LIGHT", "CHALLENGE", "EXTENDED", "INFINITE"]
                     .into_iter()
                     .find(|v| s.contains(v))
             })
             .unwrap_or("")
             .to_ascii_lowercase();
-        let level = pick(-100.0, -30.0, 45.0, 50.0)
-            .and_then(|s| number(s, 99))
+        // OCR may combine the difficulty badge and "Lv 19" into one line.
+        let level = ls
+            .iter()
+            .filter(|l| layout.panel(l, -200.0, -30.0, 45.0, 50.0))
+            .find_map(|l| {
+                let upper = l.text.to_ascii_uppercase();
+                upper
+                    .find("LV")
+                    .and_then(|i| number(upper[i + 2..].trim_start_matches([' ', '.', ':']), 99))
+                    .or_else(|| {
+                        layout
+                            .panel(l, -100.0, -30.0, 45.0, 50.0)
+                            .then(|| number(l.text, 99))
+                            .flatten()
+                    })
+            })
             .filter(|n| *n > 0)
             .map(|n| n.to_string())
             .unwrap_or_default();
         let critical = count(&ls, layout, "CRITICAL", 194.0);
         let near = count(&ls, layout, "NEAR", 248.0);
         let misses = count(&ls, layout, "ERROR", 302.0);
-        let (banner, lamp) = ls
+        let lamp = ls
             .iter()
             .filter(|l| layout.banner(l))
-            .find_map(|l| banner_lamp(l.text).map(|lamp| (l.text, lamp)))?;
-        let total_notes = (lamp.rank > 1)
+            .find_map(|l| banner_lamp(l.text).filter(|_| !normalized(l.text).contains("ASSIST")));
+        let total_notes = lamp
+            .as_ref()
+            .is_some_and(|lamp| lamp.rank > 1)
             .then(|| critical.zip(near).zip(misses).map(|((a, b), c)| a + b + c))
             .flatten()
             .filter(|n| *n > 0);
-        let lamp = (!normalized(banner).contains("ASSIST")).then_some(lamp);
         return Some(ResultFrame {
             title: title.into(),
+            native_title: native_title.map(str::to_owned),
             artist: artist.into(),
             mode,
             level,
@@ -293,9 +333,45 @@ mod tests {
         assert_eq!(frame.lamp.unwrap().rank, 3);
     }
     #[test]
+    fn reads_level_with_label_or_combined_difficulty() {
+        let mut data = fixture();
+        data["lines"][4]["text"] = json!("Lv 19");
+        assert_eq!(parse(&data).unwrap().level, "19");
+        data["lines"][3]["text"] = json!("INFINITE Lv 19");
+        data["lines"].as_array_mut().unwrap().remove(4);
+        let frame = parse(&data).unwrap();
+        assert_eq!(frame.mode, "infinite");
+        assert_eq!(frame.level, "19");
+    }
+    #[test]
+    fn recognizes_observed_stock_english_ocr_result() {
+        let data = json!({"width":2560,"height":1440,"lines":[
+            {"text":"FRILED...","x":0.4355,"y":0.0521},
+            {"text":"Musical chairs in the train","x":0.3801,"y":0.1438},
+            {"text":"BenzeneDog","x":0.4719,"y":0.1903},
+            {"text":"Lv 18","x":0.4258,"y":0.5708},
+            {"text":"09160694","x":0.3789,"y":0.6146},
+            {"text":"CRITICRL asso","x":0.4082,"y":0.775},
+            {"text":"NERR","x":0.4082,"y":0.8444},
+            {"text":"ERROR","x":0.4082,"y":0.9104},
+            {"text":"0137","x":0.5523,"y":0.8410}
+        ]});
+        let frame = parse(&data).unwrap();
+        assert_eq!(frame.title, "Musical chairs in the train");
+        assert_eq!(frame.score, 9_160_694);
+        assert_eq!(frame.level, "18");
+        assert_eq!(frame.lamp.unwrap().rank, 1);
+        assert_eq!(frame.misses, None);
+        assert_eq!(frame.total_notes, None);
+    }
+    #[test]
     fn requires_result_anchors() {
         let mut data = fixture();
         data["lines"][0]["text"] = json!("menu");
+        let frame = parse(&data).unwrap();
+        assert_eq!(frame.score, 9_876_543);
+        assert!(frame.lamp.is_none());
+        data["lines"][6]["text"] = json!("unreadable");
         assert!(!is_result(&data));
         assert!(parse(&data).is_none());
     }

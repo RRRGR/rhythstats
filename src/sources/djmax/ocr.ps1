@@ -56,19 +56,33 @@ try {
         $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
         $software = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
         try {
-            $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+            $profileEngine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+            $engine = $profileEngine
+            if ($env:RHYTHSTATS_OCR_TEXT_ONLY -eq '1') {
+                # K-Shoot's stock result banners, judgement labels and digits use a Latin display font.
+                $english = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language,Windows.Globalization,ContentType=WindowsRuntime]::new('en-US'))
+                if ($english) { $engine = $english }
+            }
             if (!$engine) { throw 'Windows OCR has no installed recognition language.' }
             $result = Await ($engine.RecognizeAsync($software)) ([Windows.Media.Ocr.OcrResult])
             if ($env:RHYTHSTATS_OCR_TEXT_ONLY -eq '1') {
-                $lines = @($result.Lines | ForEach-Object {
-                    $words = @($_.Words)
-                    if ($words.Count) {
-                        $left = ($words | ForEach-Object { $_.BoundingRect.X } | Measure-Object -Minimum).Minimum
-                        $top = ($words | ForEach-Object { $_.BoundingRect.Y } | Measure-Object -Minimum).Minimum
-                        [PSCustomObject]@{ text = $_.Text; x = $left / $decoder.PixelWidth; y = $top / $decoder.PixelHeight }
+                function Read-Lines($recognition) {
+                    $recognition.Lines | ForEach-Object {
+                        $words = @($_.Words)
+                        if ($words.Count) {
+                            $left = ($words | ForEach-Object { $_.BoundingRect.X } | Measure-Object -Minimum).Minimum
+                            $top = ($words | ForEach-Object { $_.BoundingRect.Y } | Measure-Object -Minimum).Minimum
+                            [PSCustomObject]@{ text = $_.Text; x = $left / $decoder.PixelWidth; y = $top / $decoder.PixelHeight }
+                        }
                     }
-                })
-                [PSCustomObject]@{ lines = $lines; width = $decoder.PixelWidth; height = $decoder.PixelHeight } | ConvertTo-Json -Depth 5 -Compress
+                }
+                $lines = @(Read-Lines $result)
+                $native = @()
+                if ($profileEngine -and $profileEngine.RecognizerLanguage.LanguageTag -ne $engine.RecognizerLanguage.LanguageTag) {
+                    $localized = Await ($profileEngine.RecognizeAsync($software)) ([Windows.Media.Ocr.OcrResult])
+                    $native = @(Read-Lines $localized)
+                }
+                [PSCustomObject]@{ lines = $lines; native_lines = $native; width = $decoder.PixelWidth; height = $decoder.PixelHeight } | ConvertTo-Json -Depth 5 -Compress
                 return
             }
             # The small difficulty badge needs its own enlarged OCR pass. The

@@ -557,6 +557,7 @@ pub fn read(root: &Path) -> Result<Import> {
                     })
             });
         out.plays.push(Play {
+            previous_best: None,
             source: Source::Rizu, id: format!("play:{id}"), chart,
             title: m.title, artist: m.artist, mode: play_mode(&m.mode, &modifiers), level: m.level,
             variant: format!("user {user} / rate {rate} / mode {mode} / {modifiers} / nearest {nearest} / tap {tap} / timings {timings:?} / subtimings {subtimings:?} / healths {healths:?} / custom {custom} / const {constant} / rate type {rate_type}"),

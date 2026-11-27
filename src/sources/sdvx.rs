@@ -97,6 +97,7 @@ pub fn read(root: &Path) -> Result<Import> {
         };
         let chart = format!("{}:{title}:{diff}", title.len());
         out.plays.push(Play {
+            previous_best: None,
             source: Source::Sdvx,
             id: format!("result:{id}"),
             chart,

@@ -350,6 +350,7 @@ fn parse(data: &Value) -> Option<Play> {
         .filter(|_| !failed)
         .and_then(|count| total_judgements(&items, break_y, count));
     Some(Play {
+        previous_best: None,
         source: Source::Djmax,
         id: String::new(),
         chart,

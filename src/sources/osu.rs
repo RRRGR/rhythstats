@@ -336,6 +336,7 @@ fn scores(
                 })
                 .flatten();
             plays.push(Play {
+                previous_best: None,
                 source: Source::Osu,
                 id: format!(
                     "{hash}:{name}:{ticks}:{mode}:{mods}:{score}:{combo}:{replay_hash}:{online_id}"

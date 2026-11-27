@@ -291,6 +291,11 @@ fn merge_records(
             update.kind = Kind::Update;
             update.at = Some(time);
             update.id = format!("detected:{time}:{}", play.id);
+            let old = prior.get(&play.id);
+            update.previous_best = Some(crate::model::PreviousBest {
+                score: old.and_then(Play::metric),
+                lamp: old.and_then(|old| old.lamp.clone()),
+            });
             changed |=
                 write.execute(params![scope, update.id, serde_json::to_string(&update)?])? > 0;
         }
@@ -538,6 +543,7 @@ mod tests {
         let mut store = Store::open(Path::new(":memory:"))?;
         let mut import = Import {
             plays: vec![Play {
+                previous_best: None,
                 source: Source::Ksm,
                 id: "chart".into(),
                 chart: "chart".into(),
@@ -578,6 +584,73 @@ mod tests {
         assert_eq!(update.id, "detected:2:chart");
         assert_eq!(update.at, Some(2));
         assert_eq!(update.score, Some(200));
+        assert_eq!(update.previous_best.as_ref().unwrap().score, Some(100.0));
+        let refs = plays.iter().collect::<Vec<_>>();
+        let date = crate::model::japan_time(2).unwrap().date_naive();
+        let updates = crate::model::daily_updates(&refs, date, false);
+        assert_eq!(updates.len(), 1);
+        assert_eq!(updates[0].score, Some((Some(100.0), 200.0)));
+
+        // A newly encountered chart is an observed first record, not an improvement.
+        import.plays[0].id = "new chart".into();
+        import.plays[0].chart = "new chart".into();
+        assert!(store.merge("ksm", Source::Ksm, &import, 4, true)?);
+        let (plays, _) = store.load("ksm")?;
+        let refs = plays.iter().collect::<Vec<_>>();
+        assert_eq!(crate::model::daily_updates(&refs, date, false).len(), 1);
+        assert_eq!(crate::model::daily_updates(&refs, date, true).len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn ksm_score_and_lamp_changes_keep_their_own_previous_values() -> Result<()> {
+        let mut store = Store::open(Path::new(":memory:"))?;
+        let make = |id: &str, score: Option<i64>, rank: Option<i32>| -> Play {
+            serde_json::from_value(serde_json::json!({
+                "source": "Ksm", "id": id, "chart": "chart", "title": "Chart",
+                "artist": "", "mode": "", "level": "", "variant": "normal",
+                "at": null, "score": score, "max_score": 10000000, "accuracy": null,
+                "lamp": rank.map(|rank| serde_json::json!({"rank": rank, "name": format!("lamp {rank}")})),
+                "kind": "Snapshot"
+            })).unwrap()
+        };
+        let mut import = Import {
+            plays: vec![make("score", Some(100), None), make("lamp", None, Some(1))],
+            ..Import::default()
+        };
+        store.merge("ksm", Source::Ksm, &import, 1, true)?;
+        import.plays = vec![make("score", Some(200), None), make("lamp", None, Some(3))];
+        store.merge("ksm", Source::Ksm, &import, 2, true)?;
+        let (plays, _) = store.load("ksm")?;
+        let refs = plays.iter().collect::<Vec<_>>();
+        let day = crate::model::japan_time(2).unwrap().date_naive();
+        let updates = crate::model::daily_updates(&refs, day, false);
+        assert_eq!(updates.len(), 2);
+        assert!(updates
+            .iter()
+            .any(|u| u.score == Some((Some(100.0), 200.0))));
+        assert!(updates.iter().any(|u| u
+            .lamp
+            .is_some_and(|(old, new)| old.unwrap().rank == 1 && new.rank == 3)));
+
+        let mut new_score = make("new score", Some(500), None);
+        new_score.chart = "new chart".into();
+        let mut new_lamp = make("new lamp", None, Some(2));
+        new_lamp.chart = "new chart".into();
+        import.plays.extend([new_score, new_lamp]);
+        store.merge("ksm", Source::Ksm, &import, 3, true)?;
+        let (plays, _) = store.load("ksm")?;
+        let refs = plays.iter().collect::<Vec<_>>();
+        let firsts = crate::model::daily_updates(&refs, day, true);
+        assert_eq!(
+            firsts
+                .iter()
+                .filter(|u| u.play.chart == "new chart")
+                .count(),
+            2
+        );
+        let no_firsts = crate::model::daily_updates(&refs, day, false);
+        assert!(no_firsts.iter().all(|u| u.play.chart != "new chart"));
         Ok(())
     }
 

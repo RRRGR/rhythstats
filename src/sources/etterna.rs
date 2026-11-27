@@ -242,6 +242,7 @@ fn parse_scores(xml: &str, metadata: &HashMap<String, Metadata>) -> Result<Impor
                     (None, _) => modifiers.into(),
                 };
                 import.plays.push(Play {
+                    previous_best: None,
                     source: chart.source,
                     id: id.into(),
                     chart: chart.id.clone(),

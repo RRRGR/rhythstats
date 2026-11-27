@@ -186,6 +186,7 @@ mod tests {
     use crate::model::{Kind, Lamp};
     fn play() -> Play {
         Play {
+            previous_best: None,
             source: Source::Sdvx,
             id: "current".into(),
             chart: "song:2".into(),
