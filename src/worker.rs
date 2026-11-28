@@ -55,11 +55,13 @@ pub fn data_dir() -> PathBuf {
         .join("RhythStats")
 }
 
-pub fn load_config() -> Config {
+pub fn load_config() -> (Config, bool) {
     match fs::read(data_dir().join("config.json")) {
-        Ok(bytes) => parse_config(&bytes).unwrap_or_default(),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Config::detect_defaults(),
-        Err(_) => Config::default(),
+        Ok(bytes) => (parse_config(&bytes).unwrap_or_default(), false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            (Config::detect_defaults(), true)
+        }
+        Err(_) => (Config::default(), false),
     }
 }
 
@@ -404,7 +406,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
     let mut next_scan = true;
     let settings = dir.join("config.json");
     let mut config_error = config_read_error(&settings);
-    if config != Config::default() && matches!(settings.try_exists(), Ok(false)) {
+    if matches!(settings.try_exists(), Ok(false)) {
         if let Err(error) = save_config(&config) {
             config_error = Some(format!("設定を保存できません: {error:#}"));
         }
@@ -728,7 +730,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
 }
 
 pub fn check_imports() -> Result<()> {
-    let config = load_config();
+    let (config, _) = load_config();
     let mut tracker = djmax::Tracker::default();
     let mut failures = 0;
     for source in Source::ALL {

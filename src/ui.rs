@@ -97,6 +97,7 @@ struct Dashboard {
     binding_group: usize,
     last_input_display: Option<(u64, Option<String>, Option<String>, NaiveDate)>,
     tab: Tab,
+    initial_setup: bool,
     date: NaiveDate,
     review_session: Option<(i64, i64)>,
     filter: Filter,
@@ -130,7 +131,16 @@ struct Dashboard {
 
 impl Dashboard {
     fn new(window: &Window, cx: &mut Context<Self>) -> Self {
-        let config = worker::load_config();
+        let (config, first_run) = worker::load_config();
+        let initial_setup = first_run
+            && Source::ALL.into_iter().any(|source| {
+                let field = if source == Source::Sdvx && config.sdvx_mode == SdvxMode::Capture {
+                    PathField::SdvxExe
+                } else {
+                    PathField::Game(source)
+                };
+                field.path(&config).as_os_str().is_empty()
+            });
         let stats_filter = match config.stats_game {
             StatsGame::Bms => Filter::Bms,
             StatsGame::Game(source) => Filter::Game(source),
@@ -167,7 +177,12 @@ impl Dashboard {
             input_overlay,
             binding_group: 0,
             last_input_display: None,
-            tab: Tab::Review,
+            tab: if initial_setup {
+                Tab::Settings
+            } else {
+                Tab::Review
+            },
+            initial_setup,
             date: today(),
             review_session: None,
             filter: Filter::All,
@@ -191,7 +206,11 @@ impl Dashboard {
             data: Data::default(),
             loading: true,
             ui_error: overlay_error,
-            auto_start: None,
+            auto_start: if initial_setup {
+                startup::enabled().ok()
+            } else {
+                None
+            },
             image_results,
             image_sender,
             image_status: None,
@@ -1921,7 +1940,7 @@ impl Dashboard {
         if selected_history_tables.is_empty() && !self.config.history_table.is_empty() {
             selected_history_tables.insert(self.config.history_table.clone());
         }
-        let mut body = column().gap_4().child(
+        let preferences = column().gap_4().child(
             panel()
                 .p_4()
                 .gap_3()
@@ -2119,7 +2138,18 @@ impl Dashboard {
                         ),
                 ),
         );
-        body = body.child(self.input_settings(cx));
+        let preferences = preferences.child(self.input_settings(cx));
+        let (before_games, after_games) = if self.initial_setup {
+            (None, Some(preferences))
+        } else {
+            (Some(preferences), None)
+        };
+        let mut body = column().gap_4().children(before_games);
+        if self.initial_setup {
+            body = body.child(panel().p_4().child(muted(self.t(
+                "使いたいゲームが未設定なら、フォルダーやファイルを選択して設定を保存してください。",
+            ))));
+        }
         if self.config != self.saved {
             body = body.child(row().child(
                 button("save", 0, self.t("設定を保存して再読み込み"), true).on_click(cx.listener(
@@ -2169,7 +2199,12 @@ impl Dashboard {
                     ),
             );
             if source != Source::Sdvx || self.config.sdvx_mode == SdvxMode::Helper {
-                item = item.child(muted(path.display().to_string()));
+                let label = if path.as_os_str().is_empty() {
+                    self.t("未設定").to_owned()
+                } else {
+                    path.display().to_string()
+                };
+                item = item.child(muted(label));
             }
             if source == Source::Sdvx {
                 item = item.child(
@@ -2200,8 +2235,10 @@ impl Dashboard {
                                 |state, _, _, cx| {
                                     state.config.sdvx_mode = SdvxMode::Helper;
                                     if state.config.sdvx_path.as_os_str().is_empty() {
-                                        state.config.sdvx_path =
-                                            crate::sources::sdvx::bundled_dir();
+                                        let helper = crate::sources::sdvx::bundled_dir();
+                                        if helper.join("sdvx_helper.exe").is_file() {
+                                            state.config.sdvx_path = helper;
+                                        }
                                     }
                                     cx.notify();
                                 },
@@ -2319,6 +2356,11 @@ impl Dashboard {
                     .child(muted(self.config.djmax_screenshots.display().to_string()));
             }
             if source == Source::Sdvx && self.config.sdvx_mode == SdvxMode::Capture {
+                let executable = if self.config.sdvx_exe.as_os_str().is_empty() {
+                    self.t("未設定").to_owned()
+                } else {
+                    self.config.sdvx_exe.display().to_string()
+                };
                 item = item
                     .child(
                         row()
@@ -2365,7 +2407,7 @@ impl Dashboard {
                                         )
                                     })),
                             )
-                            .child(muted(self.config.sdvx_exe.display().to_string())),
+                            .child(muted(executable)),
                     )
                     .child(
                         row()
@@ -2430,7 +2472,7 @@ impl Dashboard {
             }
             body = body.child(item);
         }
-        body
+        body.children(after_games)
     }
 }
 

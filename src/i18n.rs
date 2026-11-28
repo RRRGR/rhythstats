@@ -259,6 +259,8 @@ const CATALOG: &[(&str, [&str; 5])] = &[
     ("ファイルを選択", ["Choose file", "파일 선택", "选择文件", "選擇檔案", "Välj fil"]),
     ("ファイルを選択できませんでした。{error}", ["Could not select file. {error}", "파일을 선택할 수 없습니다. {error}", "无法选择文件。{error}", "無法選擇檔案。{error}", "Kunde inte välja fil. {error}"]),
     ("フォルダーを選択", ["Choose folder", "폴더 선택", "选择文件夹", "選擇資料夾", "Välj mapp"]),
+    ("未設定", ["Not set", "미설정", "未设置", "未設定", "Inte inställt"]),
+    ("使いたいゲームが未設定なら、フォルダーやファイルを選択して設定を保存してください。", ["Choose the folder or file for each game you want to track that is marked Not set, then save your settings.", "사용할 게임이 미설정이면 폴더나 파일을 선택한 후 설정을 저장하세요.", "如果想追踪的游戏尚未设置，请选择文件夹或文件并保存设置。", "如果想記錄嘅遊戲仲未設定，請揀選資料夾或檔案，再儲存設定。", "Välj mapp eller fil för de spel du vill följa som inte är inställda och spara sedan inställningarna."]),
     ("プロフィール", ["Profile", "프로필", "配置文件", "個人檔案", "Profil"]),
     ("結果画面 OCR オン", ["Result screen OCR on", "결과 화면 OCR 켜짐", "成绩画面 OCR 已开启", "成績畫面 OCR 已開啟", "OCR för resultatskärm på"]),
     ("結果画面 OCR オフ", ["Result screen OCR off", "결과 화면 OCR 꺼짐", "成绩画面 OCR 已关闭", "成績畫面 OCR 已關閉", "OCR för resultatskärm av"]),

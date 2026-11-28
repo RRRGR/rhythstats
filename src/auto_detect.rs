@@ -124,6 +124,23 @@ pub(super) fn detect(mut config: Config) -> Config {
                 .unwrap_or_default();
         }
     }
+    if let Some(local) = env_path("LOCALAPPDATA") {
+        let osu = local.join("osu!");
+        if config.osu.as_os_str().is_empty()
+            && osu.join("scores.db").is_file()
+            && osu.join("osu!.db").is_file()
+        {
+            config.osu = osu;
+        }
+    }
+    #[cfg(windows)]
+    if config.sdvx_exe.as_os_str().is_empty() {
+        // Default installation path documented in the official KONAMI FAQ.
+        let exe = Path::new(r"C:\Games\SOUND VOLTEX EXCEED GEAR\game\modules\sv6c.exe");
+        if exe.is_file() {
+            config.sdvx_exe = exe.to_owned();
+        }
+    }
     // Portable games are often installed in arbitrary folders. A running
     // executable provides a useful candidate without searching entire drives.
     let mut system = sysinfo::System::new();
@@ -190,15 +207,6 @@ pub(super) fn detect(mut config: Config) -> Config {
             _ => {}
         }
     }
-    if let Some(local) = env_path("LOCALAPPDATA") {
-        let osu = local.join("osu!");
-        if config.osu.as_os_str().is_empty()
-            && osu.join("scores.db").is_file()
-            && osu.join("osu!.db").is_file()
-        {
-            config.osu = osu;
-        }
-    }
     let mut roots = Vec::new();
     if let Some(user) = env_path("USERPROFILE") {
         roots.extend([user.join("Games"), user.join("Downloads")]);
@@ -208,8 +216,6 @@ pub(super) fn detect(mut config: Config) -> Config {
             roots.push(root);
         }
     }
-    #[cfg(windows)]
-    roots.extend([r"C:\Games", r"D:\Games", r"D:\Downloads", r"D:\Download"].map(PathBuf::from));
     detect_directories(&mut config, &roots);
     if config.sdvx_mode == crate::model::SdvxMode::Capture
         && !config.sdvx_exe.as_os_str().is_empty()
