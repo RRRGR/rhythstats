@@ -207,16 +207,19 @@ pub(super) fn detect(mut config: Config) -> Config {
             _ => {}
         }
     }
-    let mut roots = Vec::new();
-    if let Some(user) = env_path("USERPROFILE") {
-        roots.extend([user.join("Games"), user.join("Downloads")]);
+    let user = env_path("USERPROFILE");
+    if let Some(user) = &user {
+        detect_directories(&mut config, &user.join("Games"), 3);
+    }
+    let downloads = dirs::download_dir().or_else(|| user.map(|user| user.join("Downloads")));
+    if let Some(downloads) = downloads {
+        detect_directories(&mut config, &downloads, 3);
     }
     for key in ["ProgramFiles", "ProgramFiles(x86)"] {
         if let Some(root) = env_path(key) {
-            roots.push(root);
+            detect_directories(&mut config, &root, 2);
         }
     }
-    detect_directories(&mut config, &roots);
     if config.sdvx_mode == crate::model::SdvxMode::Capture
         && !config.sdvx_exe.as_os_str().is_empty()
         && config.sdvx_screenshots.as_os_str().is_empty()
@@ -226,65 +229,59 @@ pub(super) fn detect(mut config: Config) -> Config {
     config
 }
 
-// Inspect at most two directory levels and never follow directory symlinks.
-fn detect_directories(config: &mut Config, roots: &[PathBuf]) {
-    let mut candidates = Vec::new();
-    for root in roots {
-        candidates.push(root.clone());
-        let first = bounded_children(root);
-        for path in &first {
-            candidates.push(path.clone());
-            candidates.extend(bounded_children(path));
-        }
+// Inspect the root and descend only as far as the caller requested.
+fn detect_directories(config: &mut Config, root: &Path, remaining_depth: usize) {
+    if config.bmz.as_os_str().is_empty()
+        && root.join("library.db").is_file()
+        && root.join("bmz-player.exe").is_file()
+    {
+        config.bmz_profile = profile(root, "profiles", "default", "score.db");
+        config.bmz = root.to_owned();
     }
-    for root in candidates {
-        if config.bmz.as_os_str().is_empty()
-            && root.join("library.db").is_file()
-            && root.join("bmz-player.exe").is_file()
-        {
-            config.bmz_profile = profile(&root, "profiles", "default", "score.db");
-            config.bmz = root.clone();
-        }
-        if config.osu.as_os_str().is_empty()
-            && root.join("scores.db").is_file()
-            && root.join("osu!.db").is_file()
-        {
-            config.osu = root.clone();
-        }
-        if config.ksm.as_os_str().is_empty()
-            && [
-                "kshootmania.exe",
-                "ksm-enhanced.exe",
-                "ksm-enhanced-vertical.exe",
-            ]
+    if config.osu.as_os_str().is_empty()
+        && root.join("scores.db").is_file()
+        && root.join("osu!.db").is_file()
+    {
+        config.osu = root.to_owned();
+    }
+    if config.ksm.as_os_str().is_empty()
+        && [
+            "kshootmania.exe",
+            "ksm-enhanced.exe",
+            "ksm-enhanced-vertical.exe",
+        ]
+        .iter()
+        .any(|exe| root.join(exe).is_file())
+    {
+        config.ksm_profile = profile(root, "score", "PLAYER", ".");
+        config.ksm = root.to_owned();
+    }
+    if config.beatoraja.as_os_str().is_empty() && root.join("songdata.db").is_file() {
+        config.beatoraja_profile = profile(root, "player", "player1", "score.db");
+        config.beatoraja = root.to_owned();
+    }
+    if config.rizu.as_os_str().is_empty()
+        && root.join("userdata").join("data.db").is_file()
+        && ["rizu.exe", "soundsphere.exe"]
             .iter()
             .any(|exe| root.join(exe).is_file())
-        {
-            config.ksm_profile = profile(&root, "score", "PLAYER", ".");
-            config.ksm = root.clone();
-        }
-        if config.beatoraja.as_os_str().is_empty() && root.join("songdata.db").is_file() {
-            config.beatoraja_profile = profile(&root, "player", "player1", "score.db");
-            config.beatoraja = root.clone();
-        }
-        if config.rizu.as_os_str().is_empty()
-            && root.join("userdata").join("data.db").is_file()
-            && ["rizu.exe", "soundsphere.exe"]
-                .iter()
-                .any(|exe| root.join(exe).is_file())
-        {
-            config.rizu = root.clone();
-        }
-        if config.etterna.as_os_str().is_empty()
-            && root.join("Save").is_dir()
-            && (root.join("Etterna.exe").is_file()
-                || root.join("Program").join("Etterna.exe").is_file())
-        {
-            config.etterna_profile = crate::sources::etterna::default_profile(&root);
-            config.etterna = root.clone();
-        }
-        if config.sdvx_exe.as_os_str().is_empty() && root.join("sv6c.exe").is_file() {
-            config.sdvx_exe = root.join("sv6c.exe");
+    {
+        config.rizu = root.to_owned();
+    }
+    if config.etterna.as_os_str().is_empty()
+        && root.join("Save").is_dir()
+        && (root.join("Etterna.exe").is_file()
+            || root.join("Program").join("Etterna.exe").is_file())
+    {
+        config.etterna_profile = crate::sources::etterna::default_profile(root);
+        config.etterna = root.to_owned();
+    }
+    if config.sdvx_exe.as_os_str().is_empty() && root.join("sv6c.exe").is_file() {
+        config.sdvx_exe = root.join("sv6c.exe");
+    }
+    if remaining_depth > 0 {
+        for child in bounded_children(root) {
+            detect_directories(config, &child, remaining_depth - 1);
         }
     }
 }
@@ -310,6 +307,25 @@ fn bounded_children(path: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn respects_directory_depth_limit() {
+        let root = std::env::temp_dir().join(format!("rhythstats-depth-{}", std::process::id()));
+        let third = root.join("rhythm").join("bms").join("beatoraja");
+        let fourth = third.join("ksm");
+        fs::create_dir_all(&fourth).unwrap();
+        fs::write(third.join("songdata.db"), []).unwrap();
+        fs::write(fourth.join("kshootmania.exe"), []).unwrap();
+
+        let mut config = Config::default();
+        detect_directories(&mut config, &root, 2);
+        assert!(config.beatoraja.as_os_str().is_empty());
+
+        detect_directories(&mut config, &root, 3);
+        assert_eq!(config.beatoraja, third);
+        assert!(config.ksm.as_os_str().is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn parses_steam_library_paths() {

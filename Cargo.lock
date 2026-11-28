@@ -3806,6 +3806,7 @@ dependencies = [
  "anyhow",
  "base64",
  "chrono",
+ "dirs",
  "encoding_rs",
  "flate2",
  "gpui",
