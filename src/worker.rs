@@ -20,8 +20,7 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 pub enum Command {
     Refresh,
     Configure(Box<Config>),
-    SavePreferences(Box<Config>),
-    ImportSdvx(PathBuf),
+    ImportSdvx,
 }
 
 #[derive(Clone, Default)]
@@ -34,7 +33,6 @@ pub struct Data {
     pub loading: bool,
     pub review: bool,
     pub error: Option<String>,
-    pub saved_config: Option<Config>,
 }
 
 #[derive(Clone, Default)]
@@ -81,25 +79,12 @@ fn parse_config(bytes: &[u8]) -> Option<Config> {
     Some(config)
 }
 
-fn with_preferences(mut config: Config, preferences: &Config) -> Config {
-    config.raw_counts = preferences.raw_counts;
-    config.input_overlay_enabled = preferences.input_overlay_enabled;
-    config.stats_game = preferences.stats_game;
-    config.stats_table.clone_from(&preferences.stats_table);
-    config.stats_mode.clone_from(&preferences.stats_mode);
-    config.stats_bmz_rule = preferences.stats_bmz_rule;
-    config.stats_bmz_input = preferences.stats_bmz_input;
-    config.review_include_first = preferences.review_include_first;
-    config.history_table.clone_from(&preferences.history_table);
-    config
-        .history_tables
-        .clone_from(&preferences.history_tables);
-    config
+pub fn save_config(config: &Config) -> Result<()> {
+    save_config_in(&data_dir(), config)
 }
 
-fn save_config(config: &Config) -> Result<()> {
-    let dir = data_dir();
-    fs::create_dir_all(&dir)?;
+fn save_config_in(dir: &std::path::Path, config: &Config) -> Result<()> {
+    fs::create_dir_all(dir)?;
     let saved = dir.join("config.json");
     if let Some(error) = config_read_error(&saved) {
         anyhow::bail!("{error}");
@@ -287,10 +272,21 @@ fn process_sources(system: &mut System, config: &Config) -> BTreeSet<Source> {
 }
 
 pub fn start(config: Config) -> (Sender<Command>, Receiver<Data>) {
+    // Finish initial setup before edits can also write config.json.
+    let settings = data_dir().join("config.json");
+    let mut config_error = config_read_error(&settings);
+    if matches!(settings.try_exists(), Ok(false)) {
+        if let Err(error) = save_config(&config) {
+            config_error = Some(config.language.format(
+                "設定を保存できません: {error}",
+                &[("error", &format!("{error:#}"))],
+            ));
+        }
+    }
     let (commands, input) = mpsc::channel();
     let (output, events) = mpsc::channel();
     std::thread::spawn(move || {
-        if let Err(error) = run(config, &input, &output) {
+        if let Err(error) = run(config, config_error, &input, &output) {
             let _ = output.send(Data {
                 error: Some(format!("{error:#}")),
                 ..Data::default()
@@ -349,6 +345,16 @@ fn capture_scope(config: &Config) -> String {
     )
 }
 
+fn changed_record_scopes(current: &Config, updated: &Config) -> BTreeSet<Source> {
+    Source::ALL
+        .into_iter()
+        .filter(|&source| {
+            scope(current, source) != scope(updated, source)
+                || (source == Source::Sdvx && capture_scope(current) != capture_scope(updated))
+        })
+        .collect()
+}
+
 fn load_saved(store: &Store, config: &Config, data: &mut Data) -> Result<()> {
     let capture_scope = capture_scope(config);
     let mut all_plays = Vec::new();
@@ -385,7 +391,12 @@ fn load_saved(store: &Store, config: &Config, data: &mut Data) -> Result<()> {
     Ok(())
 }
 
-fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) -> Result<()> {
+fn run(
+    mut config: Config,
+    mut config_error: Option<String>,
+    commands: &Receiver<Command>,
+    output: &Sender<Data>,
+) -> Result<()> {
     let dir = data_dir();
     fs::create_dir_all(&dir).with_context(|| format!("保存先: {}", dir.display()))?;
     let mut store = Store::open(&dir.join("records.sqlite3"))?;
@@ -404,27 +415,21 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
     let mut pending_review = BTreeMap::<Source, u8>::new();
     let mut last_full_scan = None::<Instant>;
     let mut next_scan = true;
-    let settings = dir.join("config.json");
-    let mut config_error = config_read_error(&settings);
-    if matches!(settings.try_exists(), Ok(false)) {
-        if let Err(error) = save_config(&config) {
-            config_error = Some(format!("設定を保存できません: {error:#}"));
-        }
-    }
+    let mut changed_sources = BTreeSet::new();
     let mut table_refresh_requested = true;
     let mut table_refresh = None::<Receiver<Vec<String>>>;
     let mut table_errors = Vec::new();
     let mut overlay_key = None;
     let mut overlay_error = None;
-    let mut saved_config = None;
-    let mut preferences_changed = false;
+    let mut pending_command = None;
+    let mut config_changed = false;
     loop {
         let mut reload = false;
         if let Some(receiver) = &table_refresh {
             match receiver.try_recv() {
                 Ok(errors) => {
                     table_errors.extend(errors);
-                    next_scan = true;
+                    changed_sources.extend([Source::Bmz, Source::Beatoraja, Source::Ksm]);
                     force = true;
                     reload = true;
                 }
@@ -438,7 +443,6 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             table_errors.clear();
         }
         if load_scope {
-            data.status.clear();
             load_saved(&store, &config, &mut data)?;
             load_scope = false;
             overlay_key = None;
@@ -463,9 +467,12 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
             last_full_scan = Some(Instant::now());
         }
         let now = Utc::now().timestamp();
-        let mut changed =
-            next_scan || running != previous || std::mem::take(&mut preferences_changed);
+        let mut changed = next_scan
+            || !changed_sources.is_empty()
+            || running != previous
+            || std::mem::take(&mut config_changed);
         let checking = next_scan
+            || !changed_sources.is_empty()
             || !pending_review.is_empty()
             || (periodic && (!running.is_empty() || !config.sdvx_path.as_os_str().is_empty()));
         if checking && !data.loading {
@@ -477,6 +484,7 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
         for source in Source::ALL {
             if source != Source::Djmax
                 && !next_scan
+                && !changed_sources.contains(&source)
                 && !pending_review.contains_key(&source)
                 && !(periodic
                     && (running.contains(&source)
@@ -627,7 +635,6 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
                 });
             let message = Data {
                 review,
-                saved_config: saved_config.take(),
                 ..data.clone()
             };
             if output.send(message).is_err() {
@@ -636,91 +643,90 @@ fn run(mut config: Config, commands: &Receiver<Command>, output: &Sender<Data>) 
         }
         previous = running;
         next_scan = false;
+        changed_sources.clear();
         force = false;
-        match commands.recv_timeout(Duration::from_secs(2)) {
+        match pending_command
+            .take()
+            .map(Ok)
+            .unwrap_or_else(|| commands.recv_timeout(Duration::from_secs(2)))
+        {
             Ok(Command::Refresh) => {
                 next_scan = true;
                 force = true;
                 table_refresh_requested = true;
             }
-            Ok(Command::ImportSdvx(path)) => {
+            Ok(Command::ImportSdvx) => {
                 data.loading = true;
                 if output.send(data.clone()).is_err() {
                     break;
                 }
-                let mut updated = config.clone();
-                updated.sdvx_path = path;
-                let result = (|| {
+                let result = (|| -> Result<()> {
                     anyhow::ensure!(
-                        !updated.sdvx_path.as_os_str().is_empty(),
+                        !config.sdvx_path.as_os_str().is_empty(),
                         "Select an SDVX history database"
                     );
-                    let import = sdvx::read(&updated.sdvx_path)?;
+                    let import = sdvx::read(&config.sdvx_path)?;
                     store.merge(
-                        &scope(&updated, Source::Sdvx),
+                        &scope(&config, Source::Sdvx),
                         Source::Sdvx,
                         &import,
                         Utc::now().timestamp(),
                         false,
                     )?;
-                    save_config(&updated)
+                    Ok(())
                 })();
                 match result {
                     Ok(()) => {
                         load_scope = true;
-                        config = updated.clone();
-                        saved_config = Some(updated);
                         config_error = None;
                     }
                     Err(error) => config_error = Some(format!("sdvx_helper: {error:#}")),
                 }
-                next_scan = true;
+                changed_sources.insert(Source::Sdvx);
             }
-            Ok(Command::Configure(new_config)) => {
-                match save_config(&new_config) {
-                    Ok(()) => {
-                        config_error = None;
-                        saved_config = Some((*new_config).clone());
-                        table_refresh_requested |= config.bmz != new_config.bmz
-                            || config.beatoraja != new_config.beatoraja
-                            || config.ksm != new_config.ksm;
-                        if config.ksm != new_config.ksm
-                            || config.ksm_profile != new_config.ksm_profile
-                        {
-                            ksm_tracker = ksm_capture::Tracker::default();
-                            ksm_baselined = false;
+            Ok(Command::Configure(mut new_config)) => {
+                // Apply the latest consecutive selection before doing any import work.
+                while let Ok(command) = commands.try_recv() {
+                    match command {
+                        Command::Configure(latest) => new_config = latest,
+                        other => {
+                            pending_command = Some(other);
+                            break;
                         }
-                        config = *new_config;
-                        load_scope = true;
-                        tracker = djmax::Tracker::default();
-                        sdvx_tracker = sdvx_capture::Tracker::default();
-                        pending_review.clear();
-                    }
-                    Err(error) => {
-                        config_error = Some(new_config.language.format(
-                            "設定を保存できません: {error}",
-                            &[("error", &format!("{error:#}"))],
-                        ));
                     }
                 }
-                next_scan = true;
-            }
-            Ok(Command::SavePreferences(new_config)) => {
-                preferences_changed = true;
-                let updated = with_preferences(config.clone(), &new_config);
-                match save_config(&updated) {
-                    Ok(()) => {
-                        config_error = None;
-                        config = updated.clone();
-                        saved_config = Some(updated);
-                    }
-                    Err(error) => {
-                        config_error = Some(new_config.language.format(
-                            "設定を保存できません: {error}",
-                            &[("error", &format!("{error:#}"))],
-                        ));
-                    }
+
+                table_refresh_requested |= config.bmz != new_config.bmz
+                    || config.beatoraja != new_config.beatoraja
+                    || config.ksm != new_config.ksm;
+
+                changed_sources = changed_record_scopes(&config, &new_config);
+                load_scope = !changed_sources.is_empty();
+                for source in &changed_sources {
+                    data.status.remove(source);
+                    previous.remove(source);
+                    pending_review.remove(source);
                 }
+                if changed_sources.contains(&Source::Ksm) {
+                    ksm_tracker = ksm_capture::Tracker::default();
+                    ksm_baselined = false;
+                    ksm_capture_error = None;
+                }
+                if changed_sources.contains(&Source::Djmax) {
+                    tracker = djmax::Tracker::default();
+                }
+                if config.sdvx_mode != new_config.sdvx_mode
+                    || config.sdvx_exe != new_config.sdvx_exe
+                    || config.sdvx_screenshots != new_config.sdvx_screenshots
+                {
+                    sdvx_tracker = sdvx_capture::Tracker::default();
+                    previous.remove(&Source::Sdvx);
+                    pending_review.remove(&Source::Sdvx);
+                    changed_sources.insert(Source::Sdvx);
+                }
+                config = *new_config;
+                config_error = None;
+                config_changed = true;
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
@@ -896,16 +902,41 @@ mod mode_tests {
     }
 
     #[test]
-    fn stale_preferences_do_not_change_mode_or_paths() {
-        let mut current = Config::default();
-        current.sdvx_mode = SdvxMode::Helper;
-        current.sdvx_path = "helper.db".into();
-        let mut old = current.clone();
-        old.sdvx_mode = SdvxMode::Capture;
-        old.history_table = "table".into();
-        let merged = with_preferences(current, &old);
-        assert_eq!(merged.sdvx_mode, SdvxMode::Helper);
-        assert_eq!(merged.sdvx_path, PathBuf::from("helper.db"));
-        assert_eq!(merged.history_table, "table");
+    fn setting_changes_reload_only_affected_record_scopes() {
+        let current = Config::default();
+        let mut updated = current.clone();
+        updated.light_theme = !current.light_theme;
+        updated.ksm_capture = !current.ksm_capture;
+        updated.sdvx_exe = "game.exe".into();
+        assert!(changed_record_scopes(&current, &updated).is_empty());
+
+        updated.ksm_profile = "other".into();
+        updated.sdvx_screenshots = "screenshots".into();
+        assert_eq!(
+            changed_record_scopes(&current, &updated),
+            BTreeSet::from([Source::Ksm, Source::Sdvx])
+        );
+    }
+
+    #[test]
+    fn settings_save_replaces_the_previous_selection() -> Result<()> {
+        let dir =
+            std::env::temp_dir().join(format!("rhythstats-settings-test-{}", std::process::id()));
+        let path = dir.join("config.json");
+        let mut config = Config::default();
+        save_config_in(&dir, &config)?;
+
+        config.light_theme = !config.light_theme;
+        config.ksm_profile = "new-player".into();
+        save_config_in(&dir, &config)?;
+        assert_eq!(parse_config(&fs::read(&path)?), Some(config.clone()));
+
+        fs::write(&path, b"invalid json")?;
+        assert!(save_config_in(&dir, &config).is_err());
+        assert_eq!(fs::read(&path)?, b"invalid json");
+
+        fs::remove_file(path)?;
+        fs::remove_dir(dir)?;
+        Ok(())
     }
 }

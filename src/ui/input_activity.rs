@@ -82,7 +82,7 @@ impl Dashboard {
                             .on_click(cx.listener(
                                 move |state, _, _, cx| {
                                     state.config.raw_counts = raw;
-                                    state.persist_preferences();
+                                    state.save_settings();
                                     state.publish_input_totals();
                                     cx.notify();
                                 },
@@ -184,21 +184,22 @@ impl Dashboard {
                             self.config.input_overlay_enabled,
                         )
                         .on_click(cx.listener(|state, _, _, cx| {
-                            if state.input_overlay.take().is_some()
-                                || state.config.input_overlay_enabled
-                            {
+                            if state.config.input_overlay_enabled || state.input_overlay.is_some() {
                                 state.config.input_overlay_enabled = false;
+                                if state.save_settings() {
+                                    state.input_overlay.take();
+                                }
                             } else {
                                 match InputOverlay::start(state.live_input.clone()) {
                                     Ok(server) => {
-                                        state.input_overlay = Some(server);
                                         state.config.input_overlay_enabled = true;
-                                        state.ui_error = None;
+                                        if state.save_settings() {
+                                            state.input_overlay = Some(server);
+                                        }
                                     }
                                     Err(e) => state.ui_error = Some(format!("OBS: {e}")),
                                 }
                             }
-                            state.persist_preferences();
                             state.publish_input_totals();
                             cx.notify();
                         })),

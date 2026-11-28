@@ -115,7 +115,7 @@ struct Dashboard {
     sdvx_vf_only: bool,
     review_updates: bool,
     config: Config,
-    saved: Config,
+    committed: Config,
     commands: Sender<Command>,
     updates: Receiver<Data>,
     data: Data,
@@ -199,7 +199,7 @@ impl Dashboard {
             chart_page: 0,
             sdvx_vf_only: false,
             review_updates: false,
-            saved: config.clone(),
+            committed: config.clone(),
             config,
             commands,
             updates,
@@ -230,9 +230,6 @@ impl Dashboard {
             match self.updates.try_recv() {
                 Ok(data) => {
                     review |= data.review;
-                    if let Some(config) = &data.saved_config {
-                        self.saved.clone_from(config);
-                    }
                     self.data = data;
                     self.loading = self.data.loading;
                     received = true;
@@ -414,7 +411,7 @@ impl Dashboard {
                                         state.choosing_table = false;
                                         state.expanded = None;
                                         state.level_page = 0;
-                                        state.persist_preferences();
+                                        state.save_settings();
                                     }
                                 } else {
                                     state.filter = filter;
@@ -480,32 +477,41 @@ impl Dashboard {
             self.config.stats_bmz_input = selection.input;
             self.expanded = None;
             self.level_page = 0;
-            self.persist_preferences();
+            self.save_settings();
         } else {
             self.bmz_history = selection;
             self.page = 0;
         }
     }
 
-    fn persist_preferences(&mut self) {
-        let mut persisted = self.saved.clone();
-        persisted.raw_counts = self.config.raw_counts;
-        persisted.input_overlay_enabled = self.config.input_overlay_enabled;
-        persisted.stats_game = self.config.stats_game;
-        persisted.stats_table.clone_from(&self.config.stats_table);
-        persisted.stats_mode.clone_from(&self.config.stats_mode);
-        persisted.stats_bmz_rule = self.config.stats_bmz_rule;
-        persisted.stats_bmz_input = self.config.stats_bmz_input;
-        persisted.review_include_first = self.config.review_include_first;
-        persisted
-            .history_table
-            .clone_from(&self.config.history_table);
-        persisted
-            .history_tables
-            .clone_from(&self.config.history_tables);
+    fn save_settings(&mut self) -> bool {
+        if self.config == self.committed {
+            return true;
+        }
+        if let Err(error) = worker::save_config(&self.config) {
+            self.config.clone_from(&self.committed);
+            self.stats_filter = match self.config.stats_game {
+                StatsGame::Bms => Filter::Bms,
+                StatsGame::Game(source) => Filter::Game(source),
+            };
+            self.table.clone_from(&self.config.stats_table);
+            self.mode.clone_from(&self.config.stats_mode);
+            self.bmz_stats = BmzFilter {
+                rule: self.config.stats_bmz_rule,
+                input: self.config.stats_bmz_input,
+            };
+            self.ui_error = Some(self.config.language.format(
+                "設定を保存できません: {error}",
+                &[("error", &format!("{error:#}"))],
+            ));
+            return false;
+        }
+        self.committed.clone_from(&self.config);
+        self.ui_error = None;
         let _ = self
             .commands
-            .send(Command::SavePreferences(Box::new(persisted)));
+            .send(Command::Configure(Box::new(self.config.clone())));
+        true
     }
 
     fn review_range(&self) -> ReviewRange {
@@ -659,7 +665,7 @@ impl Dashboard {
                 )
                 .on_click(cx.listener(|state, _, _, cx| {
                     state.config.review_include_first = !state.config.review_include_first;
-                    state.persist_preferences();
+                    state.save_settings();
                     cx.notify();
                 })),
             )
@@ -1506,7 +1512,7 @@ impl Dashboard {
                                     state.choosing_table = false;
                                     state.expanded = None;
                                     state.level_page = 0;
-                                    state.persist_preferences();
+                                    state.save_settings();
                                     cx.notify();
                                 },
                             ))
@@ -1533,7 +1539,7 @@ impl Dashboard {
                                     state.config.stats_mode.clone_from(&value);
                                     state.expanded = None;
                                     state.level_page = 0;
-                                    state.persist_preferences();
+                                    state.save_settings();
                                     cx.notify();
                                 },
                             ))
@@ -1960,7 +1966,7 @@ impl Dashboard {
                                 .on_click(cx.listener(
                                     move |state, _, _, cx| {
                                         state.config.language = language;
-                                        state.ui_error = None;
+                                        state.save_settings();
                                         cx.notify();
                                     },
                                 ))
@@ -1981,6 +1987,7 @@ impl Dashboard {
                                 .on_click(cx.listener(
                                     move |state, _, _, cx| {
                                         state.config.light_theme = light;
+                                        state.save_settings();
                                         cx.notify();
                                     },
                                 ))
@@ -2056,6 +2063,7 @@ impl Dashboard {
                                                 } else {
                                                     games.clear();
                                                 }
+                                                state.save_settings();
                                                 cx.notify();
                                             }),
                                         )
@@ -2129,7 +2137,7 @@ impl Dashboard {
                                                         }
                                                     }
                                                 }
-                                                state.persist_preferences();
+                                                state.save_settings();
                                                 cx.notify();
                                             }),
                                         )
@@ -2147,21 +2155,8 @@ impl Dashboard {
         let mut body = column().gap_4().children(before_games);
         if self.initial_setup {
             body = body.child(panel().p_4().child(muted(self.t(
-                "使いたいゲームが未設定なら、フォルダーやファイルを選択して設定を保存してください。",
+                "使いたいゲームのフォルダーやファイルを選択してください。設定は自動保存されます。",
             ))));
-        }
-        if self.config != self.saved {
-            body = body.child(row().child(
-                button("save", 0, self.t("設定を保存して再読み込み"), true).on_click(cx.listener(
-                    |state, _, _, cx| {
-                        state.loading = state
-                            .commands
-                            .send(Command::Configure(Box::new(state.config.clone())))
-                            .is_ok();
-                        cx.notify();
-                    },
-                )),
-            ));
         }
         for (index, source) in Source::ALL.into_iter().enumerate() {
             let field = PathField::Game(source);
@@ -2220,6 +2215,7 @@ impl Dashboard {
                             .on_click(cx.listener(
                                 |state, _, _, cx| {
                                     state.config.sdvx_mode = SdvxMode::Capture;
+                                    state.save_settings();
                                     cx.notify();
                                 },
                             )),
@@ -2240,6 +2236,7 @@ impl Dashboard {
                                             state.config.sdvx_path = helper;
                                         }
                                     }
+                                    state.save_settings();
                                     cx.notify();
                                 },
                             )),
@@ -2287,6 +2284,7 @@ impl Dashboard {
                                         }
                                         _ => {}
                                     }
+                                    state.save_settings();
                                     cx.notify();
                                 }))
                         })),
@@ -2306,6 +2304,7 @@ impl Dashboard {
                     )
                     .on_click(cx.listener(|state, _, _, cx| {
                         state.config.ksm_capture = !state.config.ksm_capture;
+                        state.save_settings();
                         cx.notify();
                     })),
                 );
@@ -2330,6 +2329,7 @@ impl Dashboard {
                                 .on_click(cx.listener(
                                     |state, _, _, cx| {
                                         state.config.djmax_capture = !state.config.djmax_capture;
+                                        state.save_settings();
                                         cx.notify();
                                     },
                                 )),
@@ -2385,9 +2385,7 @@ impl Dashboard {
                                 )
                                 .on_click(cx.listener(
                                     |state, _, _, _| {
-                                        let _ = state.commands.send(Command::ImportSdvx(
-                                            state.config.sdvx_path.clone(),
-                                        ));
+                                        let _ = state.commands.send(Command::ImportSdvx);
                                     },
                                 )),
                             ),
@@ -2740,8 +2738,13 @@ fn pick_path(field: PathField, language: Language, window: &Window, cx: &mut Con
                 match result {
                     Ok(Some(paths)) => {
                         if let Some(path) = paths.into_iter().next() {
-                            field.set(&mut state.config, path);
-                            state.ui_error = None;
+                            if field.path(&state.config) != path.as_path() {
+                                field.set(&mut state.config, path);
+                                if let PathField::Game(source) = field {
+                                    reconcile_profile(&mut state.config, source);
+                                }
+                                state.save_settings();
+                            }
                         }
                     }
                     Ok(None) => {}
@@ -2761,6 +2764,24 @@ fn pick_path(field: PathField, language: Language, window: &Window, cx: &mut Con
         }
     })
     .detach();
+}
+
+fn reconcile_profile(config: &mut Config, source: Source) {
+    let available = profiles(config, source).unwrap_or_default();
+    let (selected, default) = match source {
+        Source::Bmz => (&mut config.bmz_profile, "default"),
+        Source::Beatoraja => (&mut config.beatoraja_profile, "player1"),
+        Source::Ksm => (&mut config.ksm_profile, "PLAYER"),
+        _ => return,
+    };
+    if !available.contains(selected) {
+        *selected = available
+            .iter()
+            .find(|name| name.as_str() == default)
+            .or_else(|| available.first())
+            .cloned()
+            .unwrap_or_else(|| default.to_owned());
+    }
 }
 
 fn profiles(config: &Config, source: Source) -> Option<Vec<String>> {
