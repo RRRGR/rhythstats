@@ -2,10 +2,15 @@ Repository: https://github.com/etemesi254/zune-image
 Revision: 69502ce83fdfecdd0beefd677e2abb3781b29d98
 Crate path: zune-inflate
 Files: LICENSE-ZLIB, LICENSE.md
+Atlas Manager pins the same upstream LICENSE.md in its supplement manifest.
+https://github.com/Atlas-OS/Atlas/blob/main/app/licenses/supplements.json
 
-MIT-SPDX-template.txt and Apache-2.0-SPDX.txt are generic reference texts from https://spdx.org/licenses/MIT.txt and https://spdx.org/licenses/Apache-2.0.txt; they are not upstream project files.
-The MIT copyright placeholders are not filled in. The original upstream notice applies to files carrying that notice. The published crate manifest and src/lib.rs state MIT OR Apache-2.0 OR Zlib.
-src/crc/crc_tables.rs attributes its tables to Eric Biggers libdeflate. Review the notices and applicable terms for the included code before distribution.
+RhythStats selects the Apache-2.0 option for the crate's own code. The published
+crate manifest and src/lib.rs state MIT OR Apache-2.0 OR Zlib.
+Apache-2.0-SPDX.txt supplies the standard Apache-2.0 text from https://spdx.org/licenses/Apache-2.0.txt.
+LICENSE.md preserves the upstream zune-image notice for files that carry it.
+The published README credits libdeflate as the basis for the implementation.
+src/crc/crc_tables.rs specifically attributes its tables to Eric Biggers' libdeflate.
 
 libdeflate-COPYING.txt is the unmodified upstream COPYING from https://github.com/ebiggers/libdeflate/blob/6db64ab7afd2855c83927df8383126c96c182bce/COPYING.
 The zune-inflate crc/crc_tables.rs attributes its tables to Eric Biggers libdeflate; all 2,304 hexadecimal table values match lib/crc32_tables.h at that libdeflate revision. That revision predates their introduction to zune-image in commit 7cd3315dc54f37c8bde28ea13b18d744cd3e962a. The exact upstream revision used by zune-image is not established.

@@ -2,6 +2,11 @@ Repository: https://github.com/rutrum/convert-case
 Revision: 300d9eef9e8c970e15f324afbc3df8b6a4ebbf71
 Revision evidence: published crate .cargo_vcs_info.json
 The published crate and this revision have no project-level license text.
-upstream-Cargo.toml reproduces the crate manifest license and author metadata.
-MIT-SPDX-template.txt is the generic MIT template from https://spdx.org/licenses/MIT.txt, not a file from this project. Its copyright placeholders are unfilled because no project copyright notice was found.
-The upstream author metadata is not a substitute for a confirmed copyright notice. Review the applicable attribution before distribution.
+upstream-Cargo.toml reproduces the crate manifest's MIT declaration and David Purdum author attribution.
+https://github.com/rutrum/convert-case/blob/300d9eef9e8c970e15f324afbc3df8b6a4ebbf71/Cargo.toml
+LICENSE-MIT is the upstream LICENSE from May 2020, with David Purdum's
+copyright notice. It was added in commit f72ca63c9d579fbab22e361c76e39d31d1e86a2e,
+two commits after the release revision.
+https://github.com/rutrum/convert-case/blob/f72ca63c9d579fbab22e361c76e39d31d1e86a2e/LICENSE
+The current upstream LICENSE identifies rutrum in a later 2025 copyright notice.
+https://github.com/rutrum/convert-case/blob/master/LICENSE

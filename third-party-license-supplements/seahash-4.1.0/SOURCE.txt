@@ -1,7 +1,11 @@
 Repository: https://gitlab.redox-os.org/redox-os/seahash
 Revision: 94b632aeac099031c373599313d5b5f0acbbaec0
 Revision evidence: published crate .cargo_vcs_info.json
-The published crate and this revision have no project-level license text.
-upstream-Cargo.toml reproduces the crate manifest license and author metadata.
-MIT-SPDX-template.txt is the generic MIT template from https://spdx.org/licenses/MIT.txt, not a file from this project. Its copyright placeholders are unfilled because no project copyright notice was found.
-The upstream author metadata is not a substitute for a confirmed copyright notice. Review the applicable attribution before distribution.
+LICENSE-MIT combines the MIT text with the upstream-code copyright entries in
+the Files: * stanza of Debian's rust-seahash 4.1.0-1 copyright record.
+https://metadata.ftp-master.debian.org/changelogs/main/r/rust-seahash/rust-seahash_4.1.0-1_copyright
+The separate debian/* entries describe Debian packaging.
+Atlas Manager records an upstream MIT text added after release. Its
+supplemental copy does not contain the authors' copyright lines.
+https://github.com/Atlas-OS/Atlas/blob/main/app/licenses/supplements.json
+upstream-Cargo.toml preserves the published license and author metadata.

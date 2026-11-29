@@ -38,11 +38,32 @@ as well as packages whose code may appear in the binary.
 
 - `crc-catalog 2.5.0` supplies the MIT and Apache-2.0 texts under `LICENSES/`.
   Both are included in `dependency-notices/`.
-- `convert_case 0.4.0`, `simd_helpers 0.1.0`, `mac 0.1.1`, and `seahash 4.1.0`
-  declare permissive licenses. The reviewed revisions did not supply a license
-  text and copyright notice. The supplements preserve their declarations,
-  source revisions and SPDX reference texts. The specific copyright notices
-  still need confirmation.
-- `zune-inflate 0.2.54` includes upstream Zlib and MIT/Apache-2.0 notices in its
-  supplement. The supplement also contains the original libdeflate MIT notice
-  for the matching CRC tables. Verify the terms applicable to the included code.
+- `simd_helpers 0.1.0` includes the upstream MIT license and Luca Barbato's
+  copyright notice. Upstream explicitly applies these terms to the 0.1.0
+  release and to the generated code.
+  [Upstream license statement](https://github.com/lu-zero/simd_helpers#license)
+- `seahash 4.1.0` includes the MIT text with the upstream-code attributions
+  recorded by Debian for this version, covering ticki and Tom Almeida.
+  [Debian copyright record](https://metadata.ftp-master.debian.org/changelogs/main/r/rust-seahash/rust-seahash_4.1.0-1_copyright)
+- `mac 0.1.1` is distributed under the Apache-2.0 option declared by the
+  release. The supplement includes the full license and the published
+  metadata. The unmodified crate has no upstream NOTICE file.
+  [Release manifest](https://github.com/reem/rust-mac/blob/66afc663b68a65633ea165c742b5a9c6734581c2/Cargo.toml)
+- `zune-inflate 0.2.54` uses the Apache-2.0 option for the crate's own code.
+  The supplement preserves the upstream license notices and the libdeflate
+  MIT notice for the libdeflate material credited by the crate. The exact
+  libdeflate revision used upstream is unconfirmed.
+  [Crate source](https://github.com/etemesi254/zune-image/tree/69502ce83fdfecdd0beefd677e2abb3781b29d98/zune-inflate)
+- `convert_case 0.4.0` declares MIT and lists David Purdum as its author.
+  The supplement includes the upstream MIT license added two commits after
+  the release revision in May 2020, with David Purdum's 2020 copyright
+  notice. The current repository uses a separate 2025 notice.
+  [0.4.0 manifest](https://github.com/rutrum/convert-case/blob/300d9eef9e8c970e15f324afbc3df8b6a4ebbf71/Cargo.toml)
+  [May 2020 license addition](https://github.com/rutrum/convert-case/commit/f72ca63c9d579fbab22e361c76e39d31d1e86a2e)
+  [Current upstream LICENSE](https://github.com/rutrum/convert-case/blob/master/LICENSE)
+
+[Zed's lockfile](https://raw.githubusercontent.com/zed-industries/zed/main/Cargo.lock)
+records the same `seahash` and `simd_helpers` versions and registry checksums.
+[Atlas Manager's supplement manifest](https://github.com/Atlas-OS/Atlas/blob/main/app/licenses/supplements.json)
+records the later upstream license additions for `seahash` and
+`simd_helpers`, and corroborates the pinned `zune-inflate` notice source.

@@ -61,13 +61,11 @@ try {
             Copy-Item -Path (Join-Path $supplement '*') -Destination (Join-Path $destination 'upstream') -Recurse -Force
             $index.Add("- Supplemental license references: ``$name/upstream/`` (provenance and limitations in SOURCE.txt)")
         }
-        if ($name -in @('convert_case-0.4.0', 'mac-0.1.1', 'seahash-4.1.0', 'simd_helpers-0.1.0')) {
-            $index.Add('Review required: the supplement includes the published license declaration and a generic MIT template; the upstream revision does not provide a project copyright notice or license text.')
-            Write-Warning "$name`: review upstream copyright and license notice; the MIT template is generic."
+        if ($name -eq 'mac-0.1.1') {
+            $index.Add('- Distribution uses the Apache-2.0 option.')
         }
         if ($name -eq 'zune-inflate-0.2.54') {
-            $index.Add('Review required: the supplement includes upstream Zlib and MIT/Apache notices, generic SPDX reference texts, and the libdeflate copyright and license for matching CRC tables; verify the terms applicable to the included code.')
-            Write-Warning 'zune-inflate-0.2.54: review upstream license notice and applicable terms.'
+            $index.Add('- Distribution uses the Apache-2.0 option for the crate code and includes the libdeflate MIT notice.')
         }
         $rootLicenses = @(Get-ChildItem -LiteralPath $directory -File | Where-Object { $_.Name -match '^(?i:licen[cs]e|copying)([._-].*)?$' })
         if ($rootLicenses.Count -eq 0 -and $directoryLicenses.Count -eq 0 -and -not $package.license_file -and -not (Test-Path -LiteralPath $supplement -PathType Container)) {
