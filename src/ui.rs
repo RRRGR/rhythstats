@@ -649,27 +649,6 @@ impl Dashboard {
             .flex_wrap()
             .gap_2()
             .child(
-                button(
-                    "include-first",
-                    0,
-                    format!(
-                        "{}  {}",
-                        if self.config.review_include_first {
-                            "✓"
-                        } else {
-                            "□"
-                        },
-                        self.t("初回記録を更新に含める")
-                    ),
-                    self.config.review_include_first,
-                )
-                .on_click(cx.listener(|state, _, _, cx| {
-                    state.config.review_include_first = !state.config.review_include_first;
-                    state.save_settings();
-                    cx.notify();
-                })),
-            )
-            .child(
                 button("date", 0, self.t("前日"), false).on_click(cx.listener(
                     |state, _, _, cx| {
                         if let Some(date) = state.date.checked_sub_days(Days::new(1)) {
@@ -782,6 +761,7 @@ impl Dashboard {
             )
             .child(
                 row()
+                    .flex_wrap()
                     .gap_2()
                     .children([false, true].into_iter().map(|grouped| {
                         button(
@@ -795,7 +775,28 @@ impl Dashboard {
                             state.page = 0;
                             cx.notify();
                         }))
-                    })),
+                    }))
+                    .child(
+                        button(
+                            "include-first",
+                            0,
+                            format!(
+                                "{}  {}",
+                                if self.config.review_include_first {
+                                    "✓"
+                                } else {
+                                    "□"
+                                },
+                                self.t("初回記録を更新に含める")
+                            ),
+                            self.config.review_include_first,
+                        )
+                        .on_click(cx.listener(|state, _, _, cx| {
+                            state.config.review_include_first = !state.config.review_include_first;
+                            state.save_settings();
+                            cx.notify();
+                        })),
+                    ),
             );
         if self.review_updates {
             for (label, kind) in [("スコア更新", 0), ("クリア更新", 1), ("ミス数更新", 2)]
