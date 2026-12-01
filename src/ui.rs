@@ -4,8 +4,8 @@ use crate::{
     image_export::{self, ImageData, ImageRow, StatsImageRow, StatsLamp},
     model::{
         japan_day_start, japan_time, suggest_sessions, summarize_range, today, updates_for_range,
-        BmzInput, BmzRule, Chart, Config, DailyUpdate, Kind, Play, ReviewRange, SdvxMode, Source,
-        StatsGame,
+        BmzInput, BmzRule, Chart, Config, DailyUpdate, Kind, Play, ReviewRange, ReviewSection,
+        SdvxMode, Source, StatsGame,
     },
     sdvx_reports, startup,
     stats::{self, BmzFilter, Filter},
@@ -799,28 +799,48 @@ impl Dashboard {
                     ),
             );
         if self.review_updates {
-            for (label, kind) in [("スコア更新", 0), ("クリア更新", 1), ("ミス数更新", 2)]
-            {
+            body = body.child(row().flex_wrap().gap_2().children(
+                ReviewSection::ALL.into_iter().map(|section| {
+                    let enabled = self.config.review_sections.contains(&section);
+                    button(
+                        "review-section",
+                        section as usize,
+                        format!(
+                            "{}  {}",
+                            if enabled { "✓" } else { "□" },
+                            self.t(section.label())
+                        ),
+                        enabled,
+                    )
+                    .on_click(cx.listener(move |state, _, _, cx| {
+                        if !state.config.review_sections.remove(&section) {
+                            state.config.review_sections.insert(section);
+                        }
+                        state.save_settings();
+                        cx.notify();
+                    }))
+                }),
+            ));
+            if self.config.review_sections.is_empty() {
+                body = body.child(muted(self.t("表示する更新項目を選んでください。")));
+            }
+            for &section in &self.config.review_sections {
                 let selected = updates
                     .iter()
-                    .filter(|update| match kind {
-                        0 => update.score.is_some(),
-                        1 => update.lamp.is_some(),
-                        _ => update.misses.is_some(),
-                    })
+                    .filter(|update| section.matches(update))
                     .map(|update| update.play)
                     .collect::<Vec<_>>();
                 body = body
                     .child(
                         div()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .child(self.t(label)),
+                            .child(self.t(section.label())),
                     )
                     .child(self.play_list(
                         &selected,
                         false,
                         Some(&updates),
-                        (kind + 1) as usize,
+                        section as usize + 1,
                         cx,
                     ));
             }
@@ -1009,17 +1029,12 @@ impl Dashboard {
         };
         let mut rows = Vec::new();
         if self.review_updates {
-            for (label, kind) in [("スコア更新", 0), ("クリア更新", 1), ("ミス数更新", 2)]
-            {
+            for &section in &self.config.review_sections {
                 rows.extend(
                     updates
                         .iter()
-                        .filter(|u| match kind {
-                            0 => u.score.is_some(),
-                            1 => u.lamp.is_some(),
-                            _ => u.misses.is_some(),
-                        })
-                        .map(|u| make_row(u.play, lang.text(label))),
+                        .filter(|update| section.matches(update))
+                        .map(|u| make_row(u.play, lang.text(section.label()))),
                 );
             }
         } else {
@@ -1207,7 +1222,13 @@ impl Dashboard {
                             .format("{count} 件", &[("count", &rows.len().to_string())]),
                     )),
             )
-            .child(self.play_list(&rows, true, Some(&updates), 4, cx))
+            .child(self.play_list(
+                &rows,
+                true,
+                Some(&updates),
+                ReviewSection::ALL.len() + 1,
+                cx,
+            ))
     }
 
     fn play_list(

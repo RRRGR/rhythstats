@@ -80,6 +80,44 @@ pub struct PreviousBest {
     pub lamp: Option<Lamp>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+pub enum ReviewSection {
+    Score,
+    Clear,
+    Misses,
+    NewAaa,
+    NewS,
+}
+
+impl ReviewSection {
+    pub const ALL: [Self; 5] = [
+        Self::Score,
+        Self::Clear,
+        Self::Misses,
+        Self::NewAaa,
+        Self::NewS,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Score => "スコア更新",
+            Self::Clear => "クリア更新",
+            Self::Misses => "ミス数更新",
+            Self::NewAaa => "新規AAA",
+            Self::NewS => "新規S",
+        }
+    }
+
+    pub fn matches(self, update: &DailyUpdate<'_>) -> bool {
+        match self {
+            Self::Score => update.score.is_some(),
+            Self::Clear => update.lamp.is_some(),
+            Self::Misses => update.misses.is_some(),
+            Self::NewAaa | Self::NewS => update.new_rank == Some(self),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum BmzRule {
     Beatoraja,
@@ -181,6 +219,41 @@ pub struct Play {
 }
 
 impl Play {
+    fn review_rank(&self) -> Option<(ReviewSection, bool, Option<bool>)> {
+        let prior_score = self.previous_best.as_ref().and_then(|prior| prior.score);
+        let (section, reached, prior) = match self.source {
+            Source::Bmz | Source::Beatoraja if !self.is_course() => {
+                let max = self.max_score.filter(|&max| max > 0)?;
+                let score = self.score.filter(|&score| (0..=max).contains(&score))?;
+                (
+                    ReviewSection::NewAaa,
+                    i128::from(score) * 9 >= i128::from(max) * 8,
+                    prior_score.map(|old| old >= 800.0 / 9.0),
+                )
+            }
+            Source::Sdvx | Source::Ksm if !self.is_course() => {
+                let score = self
+                    .score
+                    .filter(|score| (0..=10_000_000).contains(score))?;
+                // Use the SDVX S threshold for KSM's 10-million-point score as well.
+                (
+                    ReviewSection::NewS,
+                    crate::sdvx_reports::grade(score) == "S",
+                    prior_score.map(|old| old >= 9_900_000.0),
+                )
+            }
+            Source::Osu if self.mode == "Mania" || self.mode.starts_with("Mania ") => (
+                ReviewSection::NewS,
+                self.accuracy
+                    .filter(|accuracy| (0.0..=100.0).contains(accuracy))?
+                    > 95.0,
+                None,
+            ),
+            _ => return None,
+        };
+        Some((section, reached, prior))
+    }
+
     pub fn is_course(&self) -> bool {
         self.chart.starts_with("course:")
     }
@@ -304,6 +377,7 @@ pub struct Config {
     #[serde(default)]
     pub stats_bmz_input: Option<BmzInput>,
     pub review_include_first: bool,
+    pub review_sections: BTreeSet<ReviewSection>,
 }
 
 fn deserialize_overlay_games<'de, D: serde::Deserializer<'de>>(
@@ -361,6 +435,7 @@ impl Default for Config {
             stats_bmz_rule: None,
             stats_bmz_input: None,
             review_include_first: true,
+            review_sections: ReviewSection::ALL.into_iter().collect(),
         }
     }
 }
@@ -472,10 +547,11 @@ pub struct DailyUpdate<'a> {
     pub score: Option<(Option<f64>, f64)>,
     pub lamp: Option<(Option<&'a Lamp>, &'a Lamp)>,
     pub misses: Option<(Option<i64>, i64)>,
+    pub new_rank: Option<ReviewSection>,
 }
 
 /// Compare records in chronological order, including earlier plays on the same day.
-/// Snapshot records do not represent dated plays and cannot establish a prior best.
+/// Snapshots are never reported as dated updates.
 #[cfg(test)]
 pub fn daily_updates<'a>(
     data: &[&'a Play],
@@ -525,14 +601,39 @@ pub fn updates_for_range<'a>(
         .filter_map(|play| {
             let at = play.at?;
             let day = japan_time(at)?.date_naive();
-            (range.through_end(at, day) && play.kind != Kind::Snapshot).then_some((at, day, play))
+            (range.through_end(at, day) && (play.kind != Kind::Snapshot || play.source.is_bms()))
+                .then_some((at, day, play))
         })
         .collect::<Vec<_>>();
-    // Stable sorting preserves the source order for records with identical timestamps.
-    records.sort_by_key(|(at, _, _)| *at);
+    // Dated BMS snapshots can establish a rank already held, but a play at the
+    // same timestamp takes precedence over its snapshot.
+    records.sort_by_key(|(at, _, play)| (*at, play.kind == Kind::Snapshot));
     let mut bests = BTreeMap::<_, Best<'a>>::new();
+    let mut ranks = BTreeMap::<_, bool>::new();
     let mut updates = Vec::new();
     for (at, day, play) in records {
+        // Today's undated best cannot establish what an older attempt improved.
+        // Observed changes to .ksc already have their own dated update records.
+        let unanchored_ksm = play.source == Source::Ksm
+            && play.kind == Kind::Attempt
+            && play.previous_best.is_none()
+            && ksm_saved.contains(play.chart.as_str());
+        let mut new_rank = None;
+        if !unanchored_ksm {
+            if let Some((section, reached, prior)) = play.review_rank() {
+                // A rank is reached once per chart even when the play options differ.
+                let key = (play.source, play.chart.as_str());
+                let previous = ranks.get(&key).copied();
+                let already_reached = previous == Some(true) || prior == Some(true);
+                if reached && !already_reached && (include_first || previous.or(prior).is_some()) {
+                    new_rank = Some(section);
+                }
+                ranks.insert(key, already_reached || reached);
+            }
+        }
+        if play.kind == Kind::Snapshot {
+            continue;
+        }
         let best = bests
             .entry((play.source, play.chart.as_str(), play.variant.as_str()))
             .or_default();
@@ -569,21 +670,19 @@ pub fn updates_for_range<'a>(
             (best.misses.is_some_and(|old| new < old) || first).then_some((best.misses, new))
         });
         best.seen = true;
-        // Today's undated best cannot establish what an older attempt improved.
-        // Observed changes to .ksc already have their own dated update records.
-        let unanchored_ksm = play.source == Source::Ksm
-            && play.kind == Kind::Attempt
-            && play.previous_best.is_none()
-            && ksm_saved.contains(play.chart.as_str());
         if range.contains_day(at, day)
             && !unanchored_ksm
-            && (score_update.is_some() || lamp_update.is_some() || miss_update.is_some())
+            && (score_update.is_some()
+                || lamp_update.is_some()
+                || miss_update.is_some()
+                || new_rank.is_some())
         {
             updates.push(DailyUpdate {
                 play,
                 score: score_update,
                 lamp: lamp_update,
                 misses: miss_update,
+                new_rank,
             });
         }
         if let Some(value) = score {
@@ -720,9 +819,8 @@ pub fn summarize_range(data: &[&Play], range: &ReviewRange) -> Review {
 mod tests {
     use super::*;
 
-    #[test]
-    fn daily_updates_compare_each_play_to_earlier_records() {
-        let make_play = |at: i64, score, misses, rank, kind| Play {
+    fn review_play(at: i64, score: i64, misses: i64, rank: i32, kind: Kind) -> Play {
+        Play {
             previous_best: None,
             source: Source::Bmz,
             id: at.to_string(),
@@ -750,13 +848,17 @@ mod tests {
                 name: rank.to_string(),
             }),
             kind,
-        };
+        }
+    }
+
+    #[test]
+    fn daily_updates_compare_each_play_to_earlier_records() {
         let midnight = 15 * 3600;
         let data = [
-            make_play(midnight + 2, 80, 8, 2, Kind::Attempt),
-            make_play(midnight - 1, 50, 20, 1, Kind::Attempt),
-            make_play(midnight + 1, 70, 10, 2, Kind::Attempt),
-            make_play(midnight, 100, 0, 9, Kind::Snapshot),
+            review_play(midnight + 2, 80, 8, 2, Kind::Attempt),
+            review_play(midnight - 1, 50, 20, 1, Kind::Attempt),
+            review_play(midnight + 1, 70, 10, 2, Kind::Attempt),
+            review_play(midnight, 100, 0, 9, Kind::Snapshot),
         ];
         let updates = daily_updates(
             &data.iter().collect::<Vec<_>>(),
@@ -783,6 +885,104 @@ mod tests {
         assert_eq!(included[0].score, Some((None, 70.0)));
         assert_eq!(included[0].misses, Some((None, 10)));
         assert!(matches!(included[0].lamp, Some((None, _))));
+    }
+
+    #[test]
+    fn new_aaa_reaches_the_exact_boundary_once_per_chart() {
+        let midnight = 15 * 3600;
+        let date = NaiveDate::from_ymd_opt(1970, 1, 2).unwrap();
+        for source in [Source::Bmz, Source::Beatoraja] {
+            let make_play = |at, score, variant: &str| Play {
+                source,
+                max_score: Some(180),
+                variant: variant.into(),
+                ..review_play(at, score, 0, 1, Kind::Attempt)
+            };
+            let below = make_play(midnight - 1, 159, "regular");
+            let aaa = make_play(midnight, 160, "alternate");
+            let repeat = make_play(midnight + 1, 180, "regular");
+            let rank_updates = |data: &[&Play], include_first| {
+                daily_updates(data, date, include_first)
+                    .into_iter()
+                    .filter(|update| ReviewSection::NewAaa.matches(update))
+                    .map(|update| update.play.at.unwrap())
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(rank_updates(&[&repeat, &below, &aaa], false), [midnight]);
+            assert_eq!(rank_updates(&[&aaa, &repeat], true), [midnight]);
+            assert!(rank_updates(&[&aaa, &repeat], false).is_empty());
+
+            let snapshot = Play {
+                kind: Kind::Snapshot,
+                ..make_play(midnight - 1, 160, "regular")
+            };
+            assert!(rank_updates(&[&snapshot, &aaa], true).is_empty());
+            let same_time = Play {
+                at: aaa.at,
+                ..snapshot
+            };
+            assert_eq!(rank_updates(&[&same_time, &aaa], true), [midnight]);
+        }
+    }
+
+    #[test]
+    fn new_s_uses_prior_score_or_mania_accuracy() {
+        let midnight = 15 * 3600;
+        let date = NaiveDate::from_ymd_opt(1970, 1, 2).unwrap();
+        for source in [Source::Sdvx, Source::Ksm] {
+            let previous_best = |score| {
+                Some(PreviousBest {
+                    score: Some(score),
+                    lamp: None,
+                })
+            };
+            let mut play = Play {
+                source,
+                previous_best: previous_best(9_899_999.0),
+                ..review_play(midnight, 9_900_000, 0, 1, Kind::Update)
+            };
+            let updates = daily_updates(&[&play], date, false);
+            assert!(ReviewSection::NewS.matches(&updates[0]));
+            play.previous_best = previous_best(9_900_000.0);
+            assert!(daily_updates(&[&play], date, true)
+                .iter()
+                .all(|update| !ReviewSection::NewS.matches(update)));
+        }
+
+        let mania = |at, accuracy, score| Play {
+            source: Source::Osu,
+            mode: "Mania 4K".into(),
+            accuracy: Some(accuracy),
+            lamp: None,
+            misses: None,
+            ..review_play(at, score, 0, 1, Kind::Attempt)
+        };
+        let below = mania(midnight - 1, 95.0, 950_000);
+        let first_s = mania(midnight, 95.01, 900_000);
+        let repeat = mania(midnight + 1, 100.0, 1_000_000);
+        let standard = Play {
+            chart: "standard".into(),
+            mode: "Standard".into(),
+            ..mania(midnight, 100.0, 1_000_000)
+        };
+        let updates = daily_updates(&[&below, &first_s, &repeat, &standard], date, true);
+        let firsts = updates
+            .iter()
+            .filter(|update| ReviewSection::NewS.matches(update))
+            .collect::<Vec<_>>();
+        assert_eq!(firsts.len(), 1);
+        assert!(std::ptr::eq(firsts[0].play, &first_s));
+        assert!(!ReviewSection::Score.matches(firsts[0]));
+    }
+
+    #[test]
+    fn review_sections_default_to_all_and_round_trip_an_empty_selection() {
+        let mut config: Config = serde_json::from_str("{}").unwrap();
+        assert_eq!(config.review_sections, BTreeSet::from(ReviewSection::ALL));
+        config.review_sections.clear();
+        let restored: Config =
+            serde_json::from_str(&serde_json::to_string(&config).unwrap()).unwrap();
+        assert!(restored.review_sections.is_empty());
     }
 
     #[test]
