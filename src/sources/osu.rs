@@ -306,11 +306,14 @@ fn scores(
                 ),
                 1 => (a + b * 0.5, a + b + misses, "Taiko"),
                 2 => (a + b + c, a + b + c + e + misses, "Catch"),
-                3 => (
-                    (a + d) * 300.0 + e * 200.0 + b * 100.0 + c * 50.0,
-                    (a + b + c + d + e + misses) * 300.0,
-                    "Mania",
-                ),
+                3 => {
+                    let max_weight = if mods & (1 << 29) != 0 { 305.0 } else { 300.0 };
+                    (
+                        a * 300.0 + d * max_weight + e * 200.0 + b * 100.0 + c * 50.0,
+                        (a + b + c + d + e + misses) * max_weight,
+                        "Mania",
+                    )
+                }
                 _ => continue,
             };
             let seconds = ticks

@@ -195,6 +195,7 @@ pub fn source(config: &Config, source: Source) -> Option<String> {
             )?;
         }
         Source::Osu => {
+            stamp.bytes(b"mania-score-v2-accuracy");
             let root = if config
                 .osu
                 .file_name()
