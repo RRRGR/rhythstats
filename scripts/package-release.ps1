@@ -35,8 +35,8 @@ try {
     $package = Join-Path $stage 'RhythStats'
     [IO.Directory]::CreateDirectory((Join-Path $package 'data/sdvx')) | Out-Null
     Copy-Item -LiteralPath $binaryPath -Destination (Join-Path $package 'rhythstats.exe')
-    foreach ($file in @('README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md')) {
-        Copy-Item -LiteralPath (Join-Path $root $file) -Destination $package
+    foreach ($file in @('README.md', 'README.ja.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'data/sdvx-stream.example.json')) {
+        Copy-Item -LiteralPath (Join-Path $root $file) -Destination (Join-Path $package $file)
     }
     foreach ($file in @('LICENSE', 'README.md')) {
         Copy-Item -LiteralPath (Join-Path $root "data/sdvx/$file") -Destination (Join-Path $package "data/sdvx/$file")
