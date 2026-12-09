@@ -335,6 +335,15 @@ pub enum SdvxMode {
     Helper,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OrajaMode {
+    #[default]
+    Off,
+    Beatoraja,
+    Bmz,
+    Helper,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -346,6 +355,8 @@ pub struct Config {
     pub bmz_profile: String,
     pub beatoraja: PathBuf,
     pub beatoraja_profile: String,
+    pub oraja_mode: OrajaMode,
+    pub oraja_helper_path: PathBuf,
     pub ksm: PathBuf,
     pub ksm_profile: String,
     pub ksm_capture: bool,
@@ -408,6 +419,8 @@ impl Default for Config {
             bmz_profile: "default".into(),
             beatoraja: PathBuf::new(),
             beatoraja_profile: "player1".into(),
+            oraja_mode: OrajaMode::Off,
+            oraja_helper_path: PathBuf::new(),
             ksm: PathBuf::new(),
             ksm_profile: "PLAYER".into(),
             ksm_capture: true,

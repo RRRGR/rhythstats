@@ -5,7 +5,7 @@ use crate::{
     image_export::{self, ImageData, StatsImageRow, StatsLamp},
     model::{
         japan_time, today, updates_for_range, BmzInput, BmzRule, Chart, Config, DailyUpdate, Kind,
-        Play, ReviewRange, ReviewSection, SdvxMode, Source, StatsGame,
+        OrajaMode, Play, ReviewRange, ReviewSection, SdvxMode, Source, StatsGame,
     },
     sdvx_reports, startup,
     stats::{self, BmzFilter, Filter},
@@ -1779,6 +1779,65 @@ impl Dashboard {
                     );
                 }
             }
+            if source == Source::Beatoraja {
+                item = item.child(muted(self.t("oraja_helper 連携"))).child(
+                    row().flex_wrap().gap_2().children(
+                        [
+                            (OrajaMode::Off, self.t("無効")),
+                            (OrajaMode::Beatoraja, "beatoraja / LR2oraja"),
+                            (OrajaMode::Bmz, "BMZ Player"),
+                            (OrajaMode::Helper, "oraja_helper"),
+                        ]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(idx, (mode, label))| {
+                            button("oraja-mode", idx, label, self.config.oraja_mode == mode)
+                                .on_click(cx.listener(move |state, _, _, cx| {
+                                    state.config.oraja_mode = mode;
+                                    state.save_settings();
+                                    cx.notify();
+                                }))
+                        }),
+                    ),
+                );
+                if self.config.oraja_mode == OrajaMode::Helper {
+                    let helper_path = &self.config.oraja_helper_path;
+                    let label = if helper_path.as_os_str().is_empty() {
+                        self.t("未設定").to_owned()
+                    } else {
+                        helper_path.display().to_string()
+                    };
+                    item = item
+                        .child(muted(self.t("oraja_helper フォルダー")))
+                        .child(muted(label))
+                        .child(
+                            row()
+                                .gap_2()
+                                .child(
+                                    button("oraja-path", 0, self.t("フォルダーを選択"), false)
+                                        .on_click(cx.listener(|state, _, window, cx| {
+                                            pick_path(
+                                                PathField::OrajaHelper,
+                                                state.config.language,
+                                                window,
+                                                cx,
+                                            )
+                                        })),
+                                )
+                                .child(
+                                    button("oraja-launch", 0, self.t("oraja_helper を起動"), false)
+                                        .on_click(cx.listener(|state, _, _, cx| {
+                                            state.ui_error = launch_oraja_helper(
+                                                &state.config.oraja_helper_path,
+                                            )
+                                            .err()
+                                            .map(|e| format!("oraja_helper: {e:#}"));
+                                            cx.notify();
+                                        })),
+                                ),
+                        );
+                }
+            }
             if let Some(profile) = profiles(&self.config, source) {
                 let selected = match source {
                     Source::Bmz => &self.config.bmz_profile,
@@ -2178,6 +2237,34 @@ enum PathField {
     Screenshots,
     SdvxExe,
     SdvxScreenshots,
+    OrajaHelper,
+}
+
+fn launch_oraja_helper(dir: &std::path::Path) -> anyhow::Result<()> {
+    anyhow::ensure!(dir.is_dir(), "oraja_helper folder: {}", dir.display());
+    let exe = dir.join("oraja_helper.exe");
+    let script = dir.join("oraja_helper.pyw");
+    let mut command = if exe.is_file() {
+        std::process::Command::new(exe)
+    } else {
+        anyhow::ensure!(
+            script.is_file(),
+            "oraja_helper.exe / oraja_helper.pyw: {}",
+            dir.display()
+        );
+        let local_python = dir.join(".venv").join("Scripts").join("pythonw.exe");
+        let mut command = if local_python.is_file() {
+            std::process::Command::new(local_python)
+        } else {
+            let mut command = std::process::Command::new("pyw.exe");
+            command.arg("-3");
+            command
+        };
+        command.arg(script);
+        command
+    };
+    command.current_dir(dir).spawn()?;
+    Ok(())
 }
 
 impl PathField {
@@ -2194,6 +2281,7 @@ impl PathField {
             Self::Screenshots => &config.djmax_screenshots,
             Self::SdvxExe => &config.sdvx_exe,
             Self::SdvxScreenshots => &config.sdvx_screenshots,
+            Self::OrajaHelper => &config.oraja_helper_path,
         }
     }
 
@@ -2225,6 +2313,7 @@ impl PathField {
             Self::Screenshots => config.djmax_screenshots = path,
             Self::SdvxExe => config.sdvx_exe = path,
             Self::SdvxScreenshots => config.sdvx_screenshots = path,
+            Self::OrajaHelper => config.oraja_helper_path = path,
         }
     }
 }
