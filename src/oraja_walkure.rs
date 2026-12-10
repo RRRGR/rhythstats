@@ -113,7 +113,96 @@ fn valid_course(name: &str) -> bool {
         .any(|d| suffix == format!("発狂{d}"))
 }
 
-pub fn calculate(model: &Path, root: &Path, profile: &str) -> Result<Value> {
+type Courses = BTreeMap<String, (String, Vec<String>)>;
+fn bmz_courses(
+    library: &Connection,
+    scores: &Connection,
+    reverse: &BTreeMap<String, String>,
+    lamps: &mut BTreeMap<String, &'static str>,
+) -> Result<Courses> {
+    let mut courses = Courses::new();
+    if !crate::sources::bms::table_exists(library, "course_entries")? {
+        return Ok(courses);
+    }
+    let mut entries = library.prepare("SELECT c.source, c.course_key, c.title, lower(e.md5), lower(coalesce(nullif(e.sha256,''),ch.sha256))
+        FROM courses c JOIN course_entries e ON e.course_id=c.id LEFT JOIN charts ch ON ch.id=e.chart_id
+        WHERE c.kind='dan' AND c.gauge_constraint='lr2' ORDER BY c.id,e.position")?;
+    let mut groups = BTreeMap::new();
+    let mut rows = entries.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(2)?;
+        if !valid_course(&name) {
+            continue;
+        }
+        let key = (row.get::<_, String>(0)?, row.get::<_, String>(1)?, name);
+        let sha: Option<String> = row.get(4)?;
+        let hash = row
+            .get::<_, Option<String>>(3)?
+            .filter(|m| !m.is_empty())
+            .or_else(|| reverse.get(sha.as_ref()?).cloned());
+        groups
+            .entry(key)
+            .or_insert_with(Vec::new)
+            .push(hash.unwrap_or_default());
+    }
+    groups.retain(|_, hashes| hashes.len() == 4 && hashes.iter().all(|m| m.len() == 32));
+    for ((_, _, name), hashes) in &groups {
+        courses.insert(hashes.concat(), (name.clone(), hashes.clone()));
+    }
+    if groups.is_empty() || !crate::sources::bms::table_exists(scores, "course_scores")? {
+        return Ok(courses);
+    }
+    let mut query = String::from(
+        "SELECT source,course_key,title,chart_sha256s_json,clear_type FROM course_scores",
+    );
+    if crate::sources::bms::column(scores, "course_scores", "replay_only")? != "NULL" {
+        query.push_str(" WHERE replay_only=0");
+    }
+    let mut stmt = scores.prepare(&query)?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let key = (
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+        );
+        let Some(expected) = groups.get(&key) else {
+            continue;
+        };
+        let Ok(mut shas) = serde_json::from_str::<[String; 4]>(
+            &row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+        ) else {
+            continue;
+        };
+        for sha in &mut shas {
+            sha.make_ascii_lowercase();
+        }
+        if shas
+            .iter()
+            .zip(expected)
+            .all(|(sha, md5)| reverse.get(sha) == Some(md5))
+        {
+            let clear: String = row.get(4)?;
+            let level = bmz_level(&clear);
+            let saved = lamps.entry(shas.concat()).or_default();
+            if ordinal(level) > ordinal(saved) {
+                *saved = level;
+            }
+        }
+    }
+    Ok(courses)
+}
+
+fn bmz_level(clear: &str) -> &'static str {
+    crate::sources::bms::bmz_lamp(clear).map_or("", |l| lamp(i64::from(l.rank)))
+}
+
+pub fn calculate(
+    model: &Path,
+    root: &Path,
+    profile: &str,
+    source: crate::model::Source,
+) -> Result<Value> {
     let model_data = if model.is_file() {
         read_gzip(model)?
     } else {
@@ -126,11 +215,19 @@ pub fn calculate(model: &Path, root: &Path, profile: &str) -> Result<Value> {
         .as_array()
         .context("invalid Walkure model")?
         .clone();
-    let song = db(&root.join("songdata.db"))?;
+    let bmz = source == crate::model::Source::Bmz;
+    let root = if bmz {
+        crate::sources::bms::bmz_root(root)
+    } else {
+        root.to_owned()
+    };
+    let song = db(&root.join(if bmz { "library.db" } else { "songdata.db" }))?;
     let mut mapping: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut statement = song.prepare(
-        "SELECT lower(md5), lower(sha256) FROM song WHERE md5 IS NOT NULL AND sha256 IS NOT NULL",
-    )?;
+    let mut statement = song.prepare(if bmz {
+        "SELECT lower(md5),lower(sha256) FROM charts WHERE md5 IS NOT NULL AND sha256 IS NOT NULL"
+    } else {
+        "SELECT lower(md5), lower(sha256) FROM song WHERE md5 IS NOT NULL AND sha256 IS NOT NULL"
+    })?;
     for row in statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
         let (md5, sha) = row?;
         mapping.entry(md5).or_default().push(sha);
@@ -140,61 +237,74 @@ pub fn calculate(model: &Path, root: &Path, profile: &str) -> Result<Value> {
         shas.dedup();
     }
     let score = db(&root
-        .join("player")
+        .join(if bmz { "profiles" } else { "player" })
         .join(if profile.is_empty() {
-            "player1"
+            if bmz {
+                "default"
+            } else {
+                "player1"
+            }
         } else {
             profile
         })
         .join("score.db"))?;
     let mut lamps: BTreeMap<String, &str> = BTreeMap::new();
-    let mut statement =
-        score.prepare("SELECT lower(sha256), clear FROM score WHERE sha256 IS NOT NULL")?;
+    let mut statement = score.prepare(if bmz {
+        "SELECT lower(chart_sha256),clear_type FROM score_best WHERE chart_sha256 IS NOT NULL"
+    } else {
+        "SELECT lower(sha256), clear FROM score WHERE sha256 IS NOT NULL"
+    })?;
     for row in statement.query_map([], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+        let level = if bmz {
+            bmz_level(&r.get::<_, Option<String>>(1)?.unwrap_or_default())
+        } else {
+            lamp(r.get::<_, Option<i64>>(1)?.unwrap_or_default())
+        };
+        Ok((r.get::<_, String>(0)?, level))
     })? {
-        let (sha, clear) = row?;
-        let l = lamp(clear.unwrap_or_default());
+        let (sha, l) = row?;
         if ordinal(l) > ordinal(lamps.get(&sha).copied().unwrap_or("")) {
             lamps.insert(sha, l);
         }
     }
     let mut courses: BTreeMap<String, (String, Vec<String>)> = BTreeMap::new();
-    if let Ok(files) = fs::read_dir(root.join("table")) {
-        for file in files.flatten() {
-            let path = file.path();
-            if path.extension().is_none_or(|x| x != "bmt") {
-                continue;
-            }
-            let Ok(table) = read_gzip(&path) else {
-                continue;
-            };
-            if !table["name"]
-                .as_str()
-                .unwrap_or("")
-                .to_uppercase()
-                .contains("NEW GENERATION")
-            {
-                continue;
-            }
-            if let Some(rows) = table["course"].as_array() {
-                for course in rows {
-                    let name = course["name"].as_str().unwrap_or("").trim();
-                    if !valid_course(name)
-                        || !course["constraint"]
+    if !bmz {
+        if let Ok(files) = fs::read_dir(root.join("table")) {
+            for file in files.flatten() {
+                let path = file.path();
+                if path.extension().is_none_or(|x| x != "bmt") {
+                    continue;
+                }
+                let Ok(table) = read_gzip(&path) else {
+                    continue;
+                };
+                if !table["name"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_uppercase()
+                    .contains("NEW GENERATION")
+                {
+                    continue;
+                }
+                if let Some(rows) = table["course"].as_array() {
+                    for course in rows {
+                        let name = course["name"].as_str().unwrap_or("").trim();
+                        if !valid_course(name)
+                            || !course["constraint"]
+                                .as_array()
+                                .is_some_and(|c| c.iter().any(|v| v == "GAUGE_LR2"))
+                        {
+                            continue;
+                        }
+                        let hashes: Vec<_> = course["hash"]
                             .as_array()
-                            .is_some_and(|c| c.iter().any(|v| v == "GAUGE_LR2"))
-                    {
-                        continue;
-                    }
-                    let hashes: Vec<_> = course["hash"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .map(|v| v["md5"].as_str().unwrap_or("").to_lowercase())
-                        .collect();
-                    if hashes.len() == 4 && hashes.iter().all(|x| x.len() == 32) {
-                        courses.insert(hashes.concat(), (name.to_owned(), hashes));
+                            .into_iter()
+                            .flatten()
+                            .map(|v| v["md5"].as_str().unwrap_or("").to_lowercase())
+                            .collect();
+                        if hashes.len() == 4 && hashes.iter().all(|x| x.len() == 32) {
+                            courses.insert(hashes.concat(), (name.to_owned(), hashes));
+                        }
                     }
                 }
             }
@@ -204,6 +314,9 @@ pub fn calculate(model: &Path, root: &Path, profile: &str) -> Result<Value> {
         .iter()
         .flat_map(|(md5, shas)| shas.iter().map(move |sha| (sha.clone(), md5.clone())))
         .collect();
+    if bmz {
+        courses = bmz_courses(&song, &score, &reverse, &mut lamps)?;
+    }
     let mut course_scores: BTreeMap<String, (&str, String)> = BTreeMap::new();
     for (sha, l) in &lamps {
         if sha.len() != 256 || !sha.is_ascii() {
@@ -348,6 +461,55 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn bmz_active_profile_and_course_updates() {
+        use crate::sources::bms;
+        let root =
+            std::env::temp_dir().join(format!("rhythstats-bmz-walkure-{}", std::process::id()));
+        let data = root.join("data");
+        fs::create_dir_all(data.join("profiles/test")).unwrap();
+        fs::write(data.join("config.toml"), "active_profile = 'test'").unwrap();
+        let library = Connection::open(data.join("library.db")).unwrap();
+        library.execute_batch("CREATE TABLE charts (id INTEGER, md5 TEXT, sha256 TEXT);
+        CREATE TABLE courses (id INTEGER,source TEXT,course_key TEXT,title TEXT,kind TEXT,gauge_constraint TEXT);
+        CREATE TABLE course_entries (course_id INTEGER,position INTEGER,md5 TEXT,sha256 TEXT,chart_id INTEGER);
+        INSERT INTO courses VALUES (1,'table','dan1','GENOCIDE 2018 発狂初段','dan','lr2');").unwrap();
+        let mut reverse = BTreeMap::new();
+        for i in 1..=4 {
+            let md5 = format!("{i:032x}");
+            let sha = format!("{i:064x}");
+            library
+                .execute(
+                    "INSERT INTO charts VALUES (?1,?2,?3)",
+                    rusqlite::params![i, md5, sha],
+                )
+                .unwrap();
+            library
+                .execute(
+                    "INSERT INTO course_entries VALUES (1,?1,?2,'',?1)",
+                    rusqlite::params![i, md5],
+                )
+                .unwrap();
+            reverse.insert(sha, md5);
+        }
+        let score = Connection::open(data.join("profiles/test/score.db")).unwrap();
+        assert_eq!(bms::bmz_root(&root), data);
+        assert_eq!(bms::active_bmz_profile(&root).as_deref(), Some("test"));
+        score.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE course_scores(source TEXT,course_key TEXT,title TEXT,chart_sha256s_json TEXT,clear_type TEXT,replay_only INTEGER);").unwrap();
+        let hashes: Vec<_> = reverse.keys().collect();
+        let mut lamps = BTreeMap::new();
+        for (clear, replay) in [("Hard", 1), ("Normal", 0)] {
+            score.execute("INSERT INTO course_scores VALUES ('table','dan1','GENOCIDE 2018 発狂初段',?1,?2,?3)",rusqlite::params![json!(hashes).to_string(),clear,replay]).unwrap();
+            let reader = db(&data.join("profiles/test/score.db")).unwrap();
+            bmz_courses(&library, &reader, &reverse, &mut lamps).unwrap();
+            assert_eq!(lamps.len(), (1 - replay) as usize);
+        }
+        assert_eq!(lamps.values().next(), Some(&"normal"));
+        drop(score);
+        drop(library);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn symmetric_observations_match_upstream() {
         let entry = json!({"chartDiscrimination":1.0,"clearDifficulty":{"easy":-1.0,"normal":0.0,"hard":1.0,"fullCombo":2.0}});
         let (theta, _) = estimate(&[(&entry, "failed"), (&entry, "fullCombo")]).unwrap();
@@ -364,6 +526,7 @@ mod tests {
             Path::new("data/oraja/walkure-recommendation-model.json.gz"),
             root,
             "player1",
+            crate::model::Source::Beatoraja,
         )
         .unwrap();
         assert_eq!(report["playerRating"]["theta"], json!(0.6551933288574219));
@@ -436,7 +599,7 @@ mod tests {
         score
             .execute("INSERT INTO score VALUES (?1,1)", [&chart_sha])
             .unwrap();
-        let report = calculate(&model, root, "player1").unwrap();
+        let report = calculate(&model, root, "player1", crate::model::Source::Beatoraja).unwrap();
         assert_eq!(report["matchedCourseCount"], 1);
         assert_eq!(report["matchedScoreCount"], 2);
         let course_row = report["recommendation"]

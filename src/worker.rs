@@ -471,7 +471,8 @@ fn run(
         for source in previous.difference(&running) {
             pending_review.insert(*source, 3);
         }
-        if let Some(source) = oraja_watch.change(&config) {
+        let oraja_changed = oraja_watch.change(&config);
+        if let Some(source) = oraja_changed {
             changed_sources.insert(source);
         }
         let mut review = false;
@@ -624,7 +625,13 @@ fn run(
         let exited = crate::oraja_runtime::selected(&config)
             .is_some_and(|(s, _, _)| previous.contains(&s) && !running.contains(&s));
         let error = oraja
-            .update(&dir, &config, &data, reload || force, exited)
+            .update(
+                &dir,
+                &config,
+                &data,
+                reload || force || oraja_changed.is_some(),
+                exited,
+            )
             .err()
             .map(|e| format!("oraja_helper: {e:#}"));
         changed |= error != oraja_error;

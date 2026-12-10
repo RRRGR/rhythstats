@@ -92,7 +92,8 @@ pub(super) fn detect(mut config: Config) -> Config {
     if let Some(appdata) = env_path("APPDATA") {
         let bmz = appdata.join("BMZ Player");
         if config.bmz.as_os_str().is_empty() && bmz.join("library.db").is_file() {
-            config.bmz_profile = profile(&bmz, "profiles", "default", "score.db");
+            config.bmz_profile = crate::sources::bms::active_bmz_profile(&bmz)
+                .unwrap_or_else(|| profile(&bmz, "profiles", "default", "score.db"));
             config.bmz = bmz;
         }
     }
@@ -232,10 +233,17 @@ pub(super) fn detect(mut config: Config) -> Config {
 // Inspect the root and descend only as far as the caller requested.
 fn detect_directories(config: &mut Config, root: &Path, remaining_depth: usize) {
     if config.bmz.as_os_str().is_empty()
-        && root.join("library.db").is_file()
         && root.join("bmz-player.exe").is_file()
+        && (root.join("library.db").is_file() || root.join("data/library.db").is_file())
     {
-        config.bmz_profile = profile(root, "profiles", "default", "score.db");
+        config.bmz_profile = crate::sources::bms::active_bmz_profile(root).unwrap_or_else(|| {
+            profile(
+                &crate::sources::bms::bmz_root(root),
+                "profiles",
+                "default",
+                "score.db",
+            )
+        });
         config.bmz = root.to_owned();
     }
     if config.osu.as_os_str().is_empty()

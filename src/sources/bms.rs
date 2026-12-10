@@ -379,7 +379,7 @@ fn make_play(meta: &HashMap<String, Meta>, record: RecordedScore) -> Play {
         bmz_input,
     }
 }
-fn column(db: &rusqlite::Connection, table: &str, name: &str) -> Result<String> {
+pub(crate) fn column(db: &rusqlite::Connection, table: &str, name: &str) -> Result<String> {
     let mut q = db.prepare(&format!("PRAGMA table_info({table})"))?;
     for col in q.query_map([], |r| r.get::<_, String>(1))? {
         if col? == name {
@@ -473,11 +473,33 @@ pub(crate) fn bmz_root(root: &Path) -> PathBuf {
     if root.join("library.db").exists() {
         return root.to_owned();
     }
+    let portable = root.join("data");
+    if portable.join("library.db").is_file() || portable.join("config.toml").is_file() {
+        return portable;
+    }
     std::env::var_os("APPDATA")
         .map(PathBuf::from)
         .map(|p| p.join("BMZ Player"))
         .unwrap_or_else(|| root.to_owned())
 }
+pub(crate) fn active_bmz_profile(root: &Path) -> Option<String> {
+    if root.as_os_str().is_empty() {
+        return None;
+    }
+    let data = bmz_root(root);
+    let config = std::fs::read_to_string(data.join("config.toml")).ok()?;
+    let settings: toml::Value = toml::from_str(&config).ok()?;
+    let name = settings.get("active_profile")?.as_str()?;
+    if Path::new(name).file_name()?.to_str()? != name {
+        return None;
+    }
+    data.join("profiles")
+        .join(name)
+        .join("score.db")
+        .is_file()
+        .then(|| name.to_owned())
+}
+
 fn bmz_catalog(root: &Path) -> Result<Catalog> {
     let db = open_sqlite(&root.join("library.db"))?;
     let mut out = Import::default();
@@ -562,7 +584,7 @@ fn bmz_catalog(root: &Path) -> Result<Catalog> {
     })
 }
 
-fn table_exists(db: &rusqlite::Connection, table: &str) -> Result<bool> {
+pub(crate) fn table_exists(db: &rusqlite::Connection, table: &str) -> Result<bool> {
     Ok(db.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
         [table],

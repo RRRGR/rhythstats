@@ -144,7 +144,12 @@ impl Drop for Dashboard {
 
 impl Dashboard {
     fn new(window: &Window, cx: &mut Context<Self>) -> Self {
-        let (config, first_run) = worker::load_config();
+        let (mut config, first_run) = worker::load_config();
+        if config.oraja_mode == OrajaMode::Bmz {
+            if let Some(name) = crate::sources::bms::active_bmz_profile(&config.bmz) {
+                config.bmz_profile = name;
+            }
+        }
         let initial_setup = first_run
             && Source::ALL.into_iter().any(|source| {
                 let field = if source == Source::Sdvx && config.sdvx_mode == SdvxMode::Capture {
@@ -1807,6 +1812,9 @@ impl Dashboard {
                         .map(|(idx, (mode, label))| {
                             button("oraja-mode", idx, label, self.config.oraja_mode == mode)
                                 .on_click(cx.listener(move |state, _, _, cx| {
+                                    if mode == OrajaMode::Bmz {
+                                        reconcile_profile(&mut state.config, Source::Bmz);
+                                    }
                                     state.config.oraja_mode = mode;
                                     state.save_settings();
                                     cx.notify();
@@ -2443,6 +2451,12 @@ fn pick_path(field: PathField, language: Language, window: &Window, cx: &mut Con
 }
 
 fn reconcile_profile(config: &mut Config, source: Source) {
+    if source == Source::Bmz {
+        if let Some(name) = crate::sources::bms::active_bmz_profile(&config.bmz) {
+            config.bmz_profile = name;
+            return;
+        }
+    }
     let available = profiles(config, source).unwrap_or_default();
     let (selected, default) = match source {
         Source::Bmz => (&mut config.bmz_profile, "default"),
@@ -2462,16 +2476,7 @@ fn reconcile_profile(config: &mut Config, source: Source) {
 
 fn profiles(config: &Config, source: Source) -> Option<Vec<String>> {
     let root = match source {
-        Source::Bmz => {
-            let portable = config.bmz.join("profiles");
-            if portable.is_dir() {
-                portable
-            } else {
-                PathBuf::from(std::env::var_os("APPDATA")?)
-                    .join("BMZ Player")
-                    .join("profiles")
-            }
-        }
+        Source::Bmz => crate::sources::bms::bmz_root(&config.bmz).join("profiles"),
         Source::Beatoraja => config.beatoraja.join("player"),
         Source::Ksm => config.ksm.join("score"),
         Source::Etterna if !config.etterna.as_os_str().is_empty() => {

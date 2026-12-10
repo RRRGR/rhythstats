@@ -56,11 +56,17 @@ impl Watch {
                 &["scoredatalog.db", "scorelog.db", "score.db"],
             )
         };
-        let stamps = names
+        let mut databases: Vec<_> = names.iter().map(|name| dir.join(name)).collect();
+        if source == Source::Bmz {
+            databases.push(crate::sources::bms::bmz_root(root).join("library.db"));
+        }
+        let stamps = databases
             .iter()
-            .flat_map(|name| {
+            .flat_map(|database| {
                 ["", "-wal", "-journal"].map(|ext| {
-                    let path = dir.join(format!("{name}{ext}"));
+                    let mut file = database.as_os_str().to_owned();
+                    file.push(ext);
+                    let path = PathBuf::from(file);
                     let stamp = fs::metadata(&path)
                         .ok()
                         .and_then(|m| Some((m.modified().ok()?, m.len())));
@@ -179,7 +185,7 @@ impl Runtime {
         self.obs.update(dir, &self.live.scene);
         let day = today();
         if self.report.is_none() || self.day != Some(day) || records_changed {
-            self.walkure_dirty |= *source == Source::Beatoraja && (reload || self.day.is_none());
+            self.walkure_dirty |= reload || self.day.is_none();
             self.report = None;
             self.report = Some(oraja::report(
                 &out,
@@ -227,10 +233,12 @@ impl Runtime {
         }
         if self.walkure_dirty && self.walkure_job.is_none() {
             let (sender, receiver) = std::sync::mpsc::channel();
-            let (root, profile) = (root.clone(), profile.clone());
+            let (root, profile, game) = (root.clone(), profile.clone(), *source);
             let model = out.join("walkure-recommendation-model.json.gz");
             std::thread::spawn(move || {
-                let _ = sender.send(crate::oraja_walkure::calculate(&model, &root, &profile));
+                let _ = sender.send(crate::oraja_walkure::calculate(
+                    &model, &root, &profile, game,
+                ));
             });
             self.walkure_job = Some(receiver);
             self.walkure_dirty = false;
