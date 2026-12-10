@@ -44,6 +44,16 @@ Releases から 64 ビット Windows 版（Windows 10 1903 以降 / Windows 11�
   - `/iidx` — 7鍵、ターンテーブル、START と合計
   - `/sdvx` — BT、FX、左右 VOL、START と合計
 
+### beatoraja・BMZ Player（oraja_helper）
+
+設定の **beatoraja / LR2oraja → oraja_helper 連携** で使用するモードを選びます。初期設定は無効です。
+
+- **beatoraja / LR2oraja** または **BMZ Player** を選ぶと内蔵 Rust 版が起動します。対象ゲームのフォルダーとプロフィールを設定してください。判定から空 POOR を除いてノーツ数を集計し、日本時間の日・月ごとに表示します。欠損した判定は「—」で表示します。
+- **OBS 出力フォルダーを開く** から OBS のローカルブラウザソースを選べます。プレーログは `today_result.html`、成果は `receipt.html`、統計は `info_grid.html`、統合表示は `whole_layout.html` です。`share.html` から日次・月次の共有文を開けます。beatoraja の発狂 BMS リコメンドは `walkure_recommendations.html` に出力します。
+- 対応プレイヤーから名前付きパイプでイベントを受けると、現在曲・曲別履歴・SP/DP の配置を更新します。OBS のシーン・ソース制御を使う場合は、雛形をデータフォルダーに `oraja-stream.json` として保存してください。既存の `monitor_source_name`・`recognition_settings` で画面の画像認識も設定できます。OBS WebSocket v5 のパスワードは `RHYTHSTATS_OBS_PASSWORD` で指定します。`enable_autotweet` を有効にすると、終了時にその日の共有文をブラウザーで開きます。[設定例](data/oraja-stream.example.json)
+- **oraja_helper** を選ぶとオリジナル版をそのまま使用できます。公式配布版の `oraja_helper.exe` またはソース版の `oraja_helper.pyw` があるフォルダーを指定し、**oraja_helper を起動** を押してください。ソース版では事前に依存パッケージを導入してください。フォルダー内の `.venv` または Windows の Python ランチャーを使用します。[オリジナル版](https://github.com/dj-kata/oraja_helper)
+- 既存の `playlog.orh` を内蔵版で使う場合は、対象プロフィールを選んで **このプロフィールに playlog.orh を取り込む** を押し、履歴のあるフォルダーを選びます。旧履歴にはプロフィール識別子がないため、選択したプロフィールの履歴を指定してください。この読み込みには Python 3 が必要です。
+
 ### コナステ版 SOUND VOLTEX（画面認識モード）
 
 データフォルダー内の `sdvx-stream.json` で設定します（雛形: [data/sdvx-stream.example.json](data/sdvx-stream.example.json)）。

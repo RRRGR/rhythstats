@@ -1,0 +1,10 @@
+{
+  "enable_autotweet": false,
+  "websocket_host": "127.0.0.1",
+  "websocket_port": 4455,
+  "obs_control_settings": [
+    {"trigger": "play_start", "action": "show_source", "scene_name": "Game", "source_name": "Overlay"},
+    {"trigger": "play_end", "action": "hide_source", "scene_name": "Game", "source_name": "Overlay"},
+    {"trigger": "result_start", "action": "switch_scene", "target_scene": "Results"}
+  ]
+}

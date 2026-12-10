@@ -19,6 +19,12 @@ License 2.0, included in `data/sdvx/LICENSE`. The catalog was converted from
 `resources/musiclistv2.sdvxh`; see `data/sdvx/README.md` for the conversion.
 `data/sdvx/master.json` was also generated from that upstream file.
 
+## oraja_helper and Walkure Offline
+
+The native BMS helper implements player events, statistics and browser views from [oraja_helper](https://github.com/dj-kata/oraja_helper/tree/1d5f749e9fe1460e83777c7ac0f0b11c09e9ae03). The optional Python launcher uses a separately installed copy.
+
+The Rust Walkure calculator and embedded recommendation model use the MIT-licensed [Walkure Offline project](https://github.com/naktazdim/walkure-offline/tree/3836d501cd05da8fd8fd4fdc1881b3115399c55b). The compressed model contains its original `assets/data/recommendation-model-entries.json`. The license and copyright notice are in [data/oraja/WALKURE-LICENSE](data/oraja/WALKURE-LICENSE).
+
 ## Online difficulty tables
 
 RhythStats retrieves K-Shoot MANIA ratings directly from the public [OS/US v5 difficulty table](https://docs.google.com/spreadsheets/d/13KWwfk0_gyNdVad-8Bhy7F1r2mYRSykh9vC0qx6fSkM/edit#gid=144278610).

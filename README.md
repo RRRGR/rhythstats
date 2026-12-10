@@ -44,6 +44,18 @@ Run `rhythstats.exe`. On first launch, RhythStats auto-detects installed games a
   - `/iidx` — 7-key + turntable + START + total
   - `/sdvx` — BT + FX + VOL-L/R + START + total
 
+### beatoraja and BMZ Player (oraja_helper)
+
+In Settings, open **beatoraja / LR2oraja → oraja_helper integration**. Choose a player to enable the built-in Rust helper and select its game folder and profile. The helper counts played notes from judgments, excludes empty POORs and groups results by date in Japan. Missing judgment totals display as a dash.
+
+Use **Open OBS output folder** to find the local browser sources in the data directory's `oraja` folder. Use `today_result.html` for the play log, `receipt.html` for improvements, `info_grid.html` for statistics and `whole_layout.html` for a combined view. Compatible player pipe events also drive the current chart, chart history and SP/DP lane layouts. Open `share.html` for daily and monthly share text or `walkure_recommendations.html` for beatoraja recommendations.
+
+For scene switching and source visibility, copy the example to `oraja-stream.json` in the data directory. Existing `monitor_source_name` and `recognition_settings` entries enable screenshot recognition. Set the OBS WebSocket v5 password through `RHYTHSTATS_OBS_PASSWORD`. Enable `enable_autotweet` to open the daily share draft in the browser on exit. [Example configuration](data/oraja-stream.example.json)
+
+To use the original Python application, choose **oraja_helper**, select its folder and click **Launch oraja_helper**. RhythStats starts the official executable or `oraja_helper.pyw` in that folder. Source installations require upstream's Python dependencies in the local `.venv` or the Windows Python launcher's environment. [Original project and releases](https://github.com/dj-kata/oraja_helper)
+
+To import a previous `playlog.orh` into native reports, select the destination profile and click **Import playlog.orh into this profile**. Choose the original helper folder for that profile. The legacy file has no profile identifier. This import requires Python 3.
+
 ### SOUND VOLTEX (Screen Capture Mode)
 
 Edit `sdvx-stream.json` in the data folder (see [data/sdvx-stream.example.json](data/sdvx-stream.example.json)):
