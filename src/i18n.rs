@@ -257,6 +257,7 @@ const CATALOG: &[(&str, [&str; 6])] = &[
     ("oraja_helper フォルダー", ["oraja_helper folder", "oraja_helper 폴더", "oraja_helper 文件夹", "oraja_helper 資料夾", "oraja_helper-mapp", "Папка oraja_helper"]),
     ("OBS 出力フォルダーを開く", ["Open OBS output folder", "OBS 출력 폴더 열기", "打开 OBS 输出文件夹", "開啟 OBS 輸出資料夾", "Öppna OBS-mappen", "Открыть папку OBS"]),
     ("このプロフィールに playlog.orh を取り込む", ["Import playlog.orh into this profile", "이 프로필로 playlog.orh 가져오기", "将 playlog.orh 导入此配置文件", "將 playlog.orh 匯入此設定檔", "Importera playlog.orh till denna profil", "Импортировать playlog.orh в этот профиль"]),
+    ("選曲時に osu!mania 7K・Walkure を表示", ["Show osu!mania 7K and Walkure on song select", "선곡 시 osu!mania 7K 및 Walkure 표시", "选曲时显示 osu!mania 7K 和 Walkure", "選曲時顯示 osu!mania 7K 和 Walkure", "Visa osu!mania 7K och Walkure vid låtval", "Показывать osu!mania 7K и Walkure при выборе песни"]),
     ("oraja_helper 連携", ["oraja_helper integration", "oraja_helper 연동", "oraja_helper 集成", "oraja_helper 整合", "oraja_helper-integration", "Интеграция oraja_helper"]),
     ("oraja_helper を起動", ["Launch oraja_helper", "oraja_helper 실행", "启动 oraja_helper", "啟動 oraja_helper", "Starta oraja_helper", "Запустить oraja_helper"]),
     ("履歴 DB を選択", ["Choose history database", "기록 DB 선택", "选择历史数据库", "選擇歷史資料庫", "Välj historikdatabas", "Выбрать базу данных истории"]),

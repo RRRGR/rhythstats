@@ -5,6 +5,7 @@ edition = "2021"
 license = "Apache-2.0"
 
 [dependencies]
+dan-calc = { git = "https://github.com/aleju03/mania-tracker", rev = "3bbdd675d88b7bac5ab48ed0bc358741d747fe5e", default-features = false, features = ["native"] }
 tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
 base64 = "0.22"
 sha2 = "0.10"

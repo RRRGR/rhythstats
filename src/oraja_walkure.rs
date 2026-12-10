@@ -197,20 +197,24 @@ fn bmz_level(clear: &str) -> &'static str {
     crate::sources::bms::bmz_lamp(clear).map_or("", |l| lamp(i64::from(l.rank)))
 }
 
+pub(crate) fn load_model(model: &Path) -> Result<Value> {
+    if model.is_file() {
+        read_gzip(model)
+    } else {
+        let mut raw = String::new();
+        GzDecoder::new(&include_bytes!("../data/oraja/walkure-recommendation-model.json.gz")[..])
+            .read_to_string(&mut raw)?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+}
+
 pub fn calculate(
     model: &Path,
     root: &Path,
     profile: &str,
     source: crate::model::Source,
 ) -> Result<Value> {
-    let model_data = if model.is_file() {
-        read_gzip(model)?
-    } else {
-        let mut raw = String::new();
-        GzDecoder::new(&include_bytes!("../data/oraja/walkure-recommendation-model.json.gz")[..])
-            .read_to_string(&mut raw)?;
-        serde_json::from_str(&raw)?
-    };
+    let model_data = load_model(model)?;
     let mut entries = model_data
         .as_array()
         .context("invalid Walkure model")?

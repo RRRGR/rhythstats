@@ -3,7 +3,7 @@ use serde_json::Value;
 use std::sync::mpsc::{self, Receiver};
 use std::thread::JoinHandle;
 
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Live {
     pub scene: String,
     pub title: String,
@@ -19,7 +19,10 @@ pub struct Live {
 impl Live {
     pub fn from_event(event: &Value) -> Option<Self> {
         let field = |key: &str| event[key].as_str().unwrap_or_default().to_owned();
-        let scene = field("scene");
+        let mut scene = field("scene");
+        if scene.is_empty() && event["event"] == "song_select" {
+            scene = "select".into();
+        }
         if !matches!(scene.as_str(), "play" | "result" | "select") {
             return None;
         }
@@ -76,6 +79,7 @@ fn parse(line: &[u8], source: Source) -> Option<Value> {
 }
 
 pub struct Pipe {
+    pub selection: crate::oraja_selection::Listener,
     pub events: Receiver<Value>,
     stop: mpsc::Sender<()>,
     thread: Option<JoinHandle<()>>,
@@ -155,6 +159,8 @@ impl Pipe {
         let file = unsafe { std::fs::File::from_raw_handle(handle.0) };
         let (output, events) = mpsc::sync_channel(256);
         let (stop, shutdown) = mpsc::channel();
+        let selection = crate::oraja_selection::Listener::default();
+        let listener = selection.clone();
         let thread = std::thread::spawn(move || {
             let handle = HANDLE(file.as_raw_handle());
             let mut chunk = [0; 8192];
@@ -185,6 +191,7 @@ impl Pipe {
                     while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
                         let line: Vec<_> = buffer.drain(..=end).collect();
                         if let Some(event) = parse(&line, source) {
+                            listener.event(&event);
                             if output.send(event).is_err() {
                                 return;
                             }
@@ -192,6 +199,7 @@ impl Pipe {
                     }
                 }
                 if let Some(event) = parse(&buffer, source) {
+                    listener.event(&event);
                     if output.send(event).is_err() {
                         return;
                     }
@@ -200,6 +208,7 @@ impl Pipe {
             }
         });
         Ok(Self {
+            selection,
             events,
             stop,
             thread: Some(thread),

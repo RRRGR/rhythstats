@@ -68,6 +68,12 @@ try {
             $index.Add('- Distribution uses the Apache-2.0 option for the crate code and includes the libdeflate MIT notice.')
         }
         $rootLicenses = @(Get-ChildItem -LiteralPath $directory -File | Where-Object { $_.Name -match '^(?i:licen[cs]e|copying)([._-].*)?$' })
+        if ($package.source -like 'git+https://github.com/aleju03/mania-tracker?rev=*') {
+            # These crates share the repository license and the LeoBlack port notice.
+            $rootLicenses = @(Get-Item -LiteralPath (Join-Path $directory '../../../../LICENSE'))
+            $files += $rootLicenses
+            $files += Get-Item -LiteralPath (Join-Path $directory '../../../dan-calc/LICENSE-LEOBLACK')
+        }
         if ($rootLicenses.Count -eq 0 -and $directoryLicenses.Count -eq 0 -and -not $package.license_file -and -not (Test-Path -LiteralPath $supplement -PathType Container)) {
             $missing.Add("$name ($expression)")
             $index.Add("No package-level license file was found in the downloaded crate. Obtain and review the applicable license and copyright notice before distribution.`n")

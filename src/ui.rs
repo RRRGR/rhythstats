@@ -1824,6 +1824,20 @@ impl Dashboard {
                 );
                 if let Some((game, root, profile)) = crate::oraja_runtime::selected(&self.config) {
                     item = item.child(
+                        button(
+                            "oraja-selection",
+                            0,
+                            self.t("選曲時に osu!mania 7K・Walkure を表示"),
+                            self.config.oraja_selection_overlay,
+                        )
+                        .on_click(cx.listener(|state, _, _, cx| {
+                            state.config.oraja_selection_overlay =
+                                !state.config.oraja_selection_overlay;
+                            state.save_settings();
+                            cx.notify();
+                        })),
+                    );
+                    item = item.child(
                         button("oraja-folder", 0, self.t("OBS 出力フォルダーを開く"), false)
                             .on_click(cx.listener(|_, _, _, cx| {
                                 cx.reveal_path(&worker::data_dir().join("oraja"))

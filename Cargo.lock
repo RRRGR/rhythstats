@@ -686,6 +686,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "chart-parser"
+version = "0.1.0"
+source = "git+https://github.com/aleju03/mania-tracker?rev=3bbdd675d88b7bac5ab48ed0bc358741d747fe5e#3bbdd675d88b7bac5ab48ed0bc358741d747fe5e"
+dependencies = [
+ "jsmath",
+]
+
+[[package]]
+name = "chart-pipeline"
+version = "0.1.0"
+source = "git+https://github.com/aleju03/mania-tracker?rev=3bbdd675d88b7bac5ab48ed0bc358741d747fe5e#3bbdd675d88b7bac5ab48ed0bc358741d747fe5e"
+dependencies = [
+ "chart-parser",
+ "dan-core",
+ "jsmath",
+ "leoblack-estimators",
+ "leoblack-ett",
+ "leoblack-interlude",
+ "leoblack-parser",
+ "leoblack-patterns",
+ "leoblack-rework",
+ "ln-skill",
+ "prism",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1049,6 +1075,26 @@ name = "ctor-proc-macro"
 version = "0.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e2931af7e13dc045d8e9d26afccc6fa115d64e115c9c84b1166288b46f6782c2"
+
+[[package]]
+name = "dan-calc"
+version = "0.1.0"
+source = "git+https://github.com/aleju03/mania-tracker?rev=3bbdd675d88b7bac5ab48ed0bc358741d747fe5e#3bbdd675d88b7bac5ab48ed0bc358741d747fe5e"
+dependencies = [
+ "chart-pipeline",
+ "dan-core",
+ "jsmath",
+ "leoblack-parser",
+]
+
+[[package]]
+name = "dan-core"
+version = "0.1.0"
+source = "git+https://github.com/aleju03/mania-tracker?rev=3bbdd675d88b7bac5ab48ed0bc358741d747fe5e#3bbdd675d88b7bac5ab48ed0bc358741d747fe5e"
+dependencies = [
+ "chart-parser",
+ "jsmath",
+]
 
 [[package]]
 name = "data-encoding"
@@ -2476,6 +2522,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "jsmath"
+version = "0.1.0"
+source = "git+https://github.com/aleju03/mania-tracker?rev=3bbdd675d88b7bac5ab48ed0bc358741d747fe5e#3bbdd675d88b7bac5ab48ed0bc358741d747fe5e"
+
+[[package]]
 name = "kurbo"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2524,6 +2575,61 @@ name = "lebe"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7a79a3332a6609480d7d0c9eab957bca6b455b91bb84e66d19f5ff66294b85b8"
+
+[[package]]
+name = "leoblack-estimators"
+version = "0.1.0"
+source = "git+https://github.com/aleju03/mania-tracker?rev=3bbdd675d88b7bac5ab48ed0bc358741d747fe5e#3bbdd675d88b7bac5ab48ed0bc358741d747fe5e"
+dependencies = [
+ "jsmath",
+ "leoblack-parser",
+ "leoblack-rework",
+]
+
+[[package]]
+name = "leoblack-ett"
+version = "0.1.0"
+source = "git+https://github.com/aleju03/mania-tracker?rev=3bbdd675d88b7bac5ab48ed0bc358741d747fe5e#3bbdd675d88b7bac5ab48ed0bc358741d747fe5e"
+dependencies = [
+ "cc",
+ "jsmath",
+ "leoblack-parser",
+]
+
+[[package]]
+name = "leoblack-interlude"
+version = "0.1.0"
+source = "git+https://github.com/aleju03/mania-tracker?rev=3bbdd675d88b7bac5ab48ed0bc358741d747fe5e#3bbdd675d88b7bac5ab48ed0bc358741d747fe5e"
+dependencies = [
+ "jsmath",
+ "leoblack-parser",
+]
+
+[[package]]
+name = "leoblack-parser"
+version = "0.1.0"
+source = "git+https://github.com/aleju03/mania-tracker?rev=3bbdd675d88b7bac5ab48ed0bc358741d747fe5e#3bbdd675d88b7bac5ab48ed0bc358741d747fe5e"
+dependencies = [
+ "jsmath",
+]
+
+[[package]]
+name = "leoblack-patterns"
+version = "0.1.0"
+source = "git+https://github.com/aleju03/mania-tracker?rev=3bbdd675d88b7bac5ab48ed0bc358741d747fe5e#3bbdd675d88b7bac5ab48ed0bc358741d747fe5e"
+dependencies = [
+ "jsmath",
+ "leoblack-parser",
+]
+
+[[package]]
+name = "leoblack-rework"
+version = "0.1.0"
+source = "git+https://github.com/aleju03/mania-tracker?rev=3bbdd675d88b7bac5ab48ed0bc358741d747fe5e#3bbdd675d88b7bac5ab48ed0bc358741d747fe5e"
+dependencies = [
+ "jsmath",
+ "leoblack-parser",
+]
 
 [[package]]
 name = "libc"
@@ -2594,6 +2700,17 @@ name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
+
+[[package]]
+name = "ln-skill"
+version = "0.1.0"
+source = "git+https://github.com/aleju03/mania-tracker?rev=3bbdd675d88b7bac5ab48ed0bc358741d747fe5e#3bbdd675d88b7bac5ab48ed0bc358741d747fe5e"
+dependencies = [
+ "chart-parser",
+ "dan-core",
+ "jsmath",
+ "prism",
+]
 
 [[package]]
 name = "lock_api"
@@ -3371,6 +3488,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "prism"
+version = "0.26.0"
+source = "git+https://github.com/aleju03/mania-tracker?rev=3bbdd675d88b7bac5ab48ed0bc358741d747fe5e#3bbdd675d88b7bac5ab48ed0bc358741d747fe5e"
+dependencies = [
+ "chart-parser",
+ "dan-core",
+ "jsmath",
+]
+
+[[package]]
 name = "proc-macro-crate"
 version = "3.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3806,6 +3933,7 @@ dependencies = [
  "anyhow",
  "base64",
  "chrono",
+ "dan-calc",
  "dirs",
  "encoding_rs",
  "flate2",

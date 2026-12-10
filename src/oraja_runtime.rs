@@ -160,6 +160,8 @@ impl Runtime {
         }
         let mut records_changed = reload;
         if let Some(pipe) = &self.pipe {
+            pipe.selection
+                .configure(config.oraja_selection_overlay, *source, root, &out, exited);
             for event in pipe.events.try_iter() {
                 if matches!(
                     event["event"].as_str(),

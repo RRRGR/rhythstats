@@ -46,6 +46,10 @@ Releases から 64 ビット Windows 版（Windows 10 1903 以降 / Windows 11�
 
 ### beatoraja・BMZ Player（oraja_helper）
 
+内蔵 Rust 版で **選曲時に osu!mania 7K・Walkure を表示** をオンにすると、対応プレイヤーから選曲イベントを受けたときにメイン画面の右上にクリック透過のパネルが出ます。初期設定はオフです。ウィンドウまたはボーダーレス表示を推奨します。プレー開始・リザルトで非表示になります。
+
+osu!mania 7K は SP の譜面ファイルから皿を除外し、元の鍵盤配置を等速、OD 8 で dan-calc に渡した目安です（例 5th Low、Gamma Mid）。LN 主体の判定には LN が付きます。Walkure は元の BMS 譜面に対する EASY・NORMAL・HARD・FC の推定★です。未収録、ファイル不明、分岐を含む BMS など、取得できない項目は「—」になります。画像認識だけでは選曲譜面を特定できません。
+
 設定の **beatoraja / LR2oraja → oraja_helper 連携** で使用するモードを選びます。初期設定は無効です。
 
 - **beatoraja / LR2oraja** または **BMZ Player** を選ぶと内蔵 Rust 版が起動します。BMZ は `bmz-player.exe` があるフォルダー、または `library.db` があるデータフォルダーを指定します。起動時と BMZ 選択時に `config.toml` の `active_profile` を読み込みます。プロフィールは手動でも選択できます。判定から空 POOR を除いてノーツ数を集計し、日本時間の日・月ごとに表示します。欠損した判定は「—」で表示します。

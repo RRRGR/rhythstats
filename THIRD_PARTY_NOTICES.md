@@ -25,6 +25,14 @@ The native BMS helper implements player events, statistics and browser views fro
 
 The Rust Walkure calculator and embedded recommendation model use the MIT-licensed [Walkure Offline project](https://github.com/naktazdim/walkure-offline/tree/3836d501cd05da8fd8fd4fdc1881b3115399c55b). The compressed model contains its original `assets/data/recommendation-model-entries.json`. The license and copyright notice are in [data/oraja/WALKURE-LICENSE](data/oraja/WALKURE-LICENSE).
 
+## osu!mania 7K chart estimates
+
+The song selection panel uses [Mania Tracker's dan-calc and Prism](https://github.com/aleju03/mania-tracker/tree/3bbdd675d88b7bac5ab48ed0bc358741d747fe5e/algorithms)
+(MIT, copyright 2026 aleju03) and its ports of [osumania_map_analyser](https://github.com/LeoBlackMT/osumania_map_analyser)
+(MIT, copyright 2026 Leo_Black). The native leoblack-ett build includes Etterna's
+MinaCalc and musl math routines. The release dependency notices include the
+shared licenses and the Etterna and musl notices under leoblack-ett.
+
 ## Online difficulty tables
 
 RhythStats retrieves K-Shoot MANIA ratings directly from the public [OS/US v5 difficulty table](https://docs.google.com/spreadsheets/d/13KWwfk0_gyNdVad-8Bhy7F1r2mYRSykh9vC0qx6fSkM/edit#gid=144278610).
