@@ -50,6 +50,8 @@ In either Rust mode, enable **Show osu!mania 7K and Walkure on song select** (of
 
 The osu!mania estimate uses dan-calc on the original seven keys at 1× and OD 8, omitting scratches. Examples include 5th Low and Gamma Mid. LN ratings carry an LN prefix. Walkure shows EASY, NORMAL, HARD and FC ratings for the original BMS chart. Missing ratings, unavailable files and unsupported charts such as conditional BMS branches show a dash.
 
+Type shows the chart skill categories selected by dan-calc, Pattern shows its more specific pattern tags, and MSD shows the chart's Overall MSD. Unavailable values show a dash.
+
 In Settings, open **beatoraja / LR2oraja → oraja_helper integration**. Choose a player to enable the built-in Rust helper and select its game folder and profile. The helper counts played notes from judgments, excludes empty POORs and groups results by date in Japan. Missing judgment totals display as a dash.
 
 Use **Open OBS output folder** to find the local browser sources in the data directory's `oraja` folder. Use `today_result.html` for the play log, `receipt.html` for improvements, `info_grid.html` for statistics and `whole_layout.html` for a combined view. Compatible player pipe events also drive the current chart, chart history and SP/DP lane layouts. Open `share.html` for daily and monthly share text or `walkure_recommendations.html` for beatoraja and BMZ recommendations. Select the folder containing `bmz-player.exe` or the data directory containing `library.db`. The app reads `active_profile` from BMZ’s `config.toml` at startup and when selecting BMZ. You can also choose a profile manually.

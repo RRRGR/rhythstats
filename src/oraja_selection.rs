@@ -138,7 +138,7 @@ fn run(
         let publish = |dan: &str| {
             let rev = revision.lock().unwrap();
             if *rev == seen {
-                show(Some(format!("{title}\nosu!mania 7K    {dan}\n{stars}")));
+                show(Some(format!("{title}\n{dan}\n{stars}")));
             }
         };
         let key = if live.sha256.is_empty() {
@@ -149,15 +149,15 @@ fn run(
         if let Some(dan) = cache.get(key) {
             publish(String::as_str(dan));
         } else if let Some(path) = path {
-            publish("…");
+            publish(&details("…", &[], &[], None));
             if let Some(dan) = estimate(&path) {
                 publish(&dan);
                 cache.insert(key.clone(), dan);
             } else {
-                publish("—");
+                publish(&details("—", &[], &[], None));
             }
         } else {
-            publish("—");
+            publish(&details("—", &[], &[], None));
         }
     }
 }
@@ -179,15 +179,90 @@ fn walkure(stars: &Value) -> String {
 
 fn estimate(path: &Path) -> Option<String> {
     let osu = crate::oraja_chart::convert(path).ok()?;
-    let dan = dan_calc::estimate(&osu, &Default::default())
-        .ok()?
-        .primary?;
-    let ln = if dan.family == dan_calc::Family::Ln {
-        "LN "
+    let result = dan_calc::estimate(&osu, &Default::default()).ok()?;
+    let dan = result.primary.as_ref().map_or_else(
+        || "—".to_owned(),
+        |dan| {
+            let ln = if dan.family == dan_calc::Family::Ln {
+                "LN "
+            } else {
+                ""
+            };
+            format!("{ln}{}", label(&dan.label, dan.variant))
+        },
+    );
+    Some(details(
+        &dan,
+        &result.tiles,
+        &result.tile_tags,
+        result.msd.as_deref(),
+    ))
+}
+
+fn skill_name(id: &str) -> String {
+    match id {
+        "lngeneral" => "LN General".into(),
+        "lnrelease" => "LN Release".into(),
+        "lninverse" => "LN Inverse".into(),
+        "lntech" => "LN Tech".into(),
+        "lnhybrid" => "LN Hybrid".into(),
+        "lntechnical" => "LN Technical".into(),
+        "lnwalls" => "LN Walls".into(),
+        "lnspeed" => "LN Speed".into(),
+        "chordjack" => "Chordjack".into(),
+        "speedjack" => "Speedjack".into(),
+        "chordstream" => "Chordstream".into(),
+        _ => {
+            let mut chars = id.chars();
+            format!(
+                "{}{}",
+                chars
+                    .next()
+                    .map(|c| c.to_uppercase().to_string())
+                    .unwrap_or_default(),
+                chars.as_str()
+            )
+        }
+    }
+}
+
+fn details(
+    dan: &str,
+    tiles: &[String],
+    tags: &[(String, Vec<String>)],
+    msd: Option<&[(String, f64)]>,
+) -> String {
+    let types = if tiles.is_empty() {
+        "—".into()
     } else {
-        ""
+        tiles
+            .iter()
+            .map(|id| skill_name(id))
+            .collect::<Vec<_>>()
+            .join(" / ")
     };
-    Some(format!("{ln}{}", label(&dan.label, dan.variant)))
+    let mut patterns = Vec::new();
+    for (_, values) in tags {
+        for value in values {
+            let name = skill_name(value);
+            if !patterns.contains(&name) {
+                patterns.push(name);
+            }
+        }
+    }
+    let pattern = if patterns.is_empty() {
+        "—".into()
+    } else {
+        patterns.join(" / ")
+    };
+    let overall = msd
+        .and_then(|values| {
+            values
+                .iter()
+                .find(|(key, value)| key.eq_ignore_ascii_case("overall") && value.is_finite())
+        })
+        .map_or_else(|| "—".into(), |(_, value)| format!("{value:.2}"));
+    format!("osu!mania 7K    {dan}\nType    {types}\nPattern    {pattern}\nMSD    {overall}")
 }
 
 fn label(base: &str, variant: Option<&str>) -> String {
@@ -226,6 +301,29 @@ mod tests {
         assert_eq!(
             walkure(&serde_json::json!({"easy":0.73,"normal":2.56,"hard":4.34,"fullCombo":null})),
             "Walkure    EASY ★0.73     NORMAL ★2.56\n                  HARD ★4.34     FC —"
+        );
+    }
+
+    #[test]
+    fn details_render_types_patterns_and_overall_msd() {
+        let tiles = vec!["lngeneral".into(), "lnrelease".into()];
+        let tags = vec![
+            (
+                "lngeneral".into(),
+                vec!["chordstream".into(), "delay".into()],
+            ),
+            ("lnrelease".into(), vec!["delay".into()]),
+        ];
+        let msd = vec![("Stream".into(), 14.0), ("Overall".into(), 17.456)];
+        assert_eq!(details("LN 5th Mid", &tiles, &tags, Some(&msd)), "osu!mania 7K    LN 5th Mid\nType    LN General / LN Release\nPattern    Chordstream / Delay\nMSD    17.46");
+    }
+
+    #[test]
+    fn details_show_missing_values() {
+        let msd = vec![("Overall".into(), f64::NAN)];
+        assert_eq!(
+            details("—", &[], &[], Some(&msd)),
+            "osu!mania 7K    —\nType    —\nPattern    —\nMSD    —"
         );
     }
 }
