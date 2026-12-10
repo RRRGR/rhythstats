@@ -20,7 +20,14 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 pub enum Command {
     Refresh,
     Configure(Box<Config>),
+    Shutdown,
     ImportSdvx,
+    ImportOraja {
+        source: Source,
+        root: PathBuf,
+        profile: String,
+        dir: PathBuf,
+    },
 }
 
 #[derive(Clone, Default)]
@@ -271,7 +278,7 @@ fn process_sources(system: &mut System, config: &Config) -> BTreeSet<Source> {
         .collect()
 }
 
-pub fn start(config: Config) -> (Sender<Command>, Receiver<Data>) {
+pub fn start(config: Config) -> (Sender<Command>, Receiver<Data>, std::thread::JoinHandle<()>) {
     // Finish initial setup before edits can also write config.json.
     let settings = data_dir().join("config.json");
     let mut config_error = config_read_error(&settings);
@@ -285,7 +292,7 @@ pub fn start(config: Config) -> (Sender<Command>, Receiver<Data>) {
     }
     let (commands, input) = mpsc::channel();
     let (output, events) = mpsc::channel();
-    std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         if let Err(error) = run(config, config_error, &input, &output) {
             let _ = output.send(Data {
                 error: Some(format!("{error:#}")),
@@ -293,7 +300,7 @@ pub fn start(config: Config) -> (Sender<Command>, Receiver<Data>) {
             });
         }
     });
-    (commands, events)
+    (commands, events, thread)
 }
 
 // Record an input stamp with the records it describes. If a game writes during the
@@ -419,6 +426,9 @@ fn run(
     let mut table_refresh_requested = true;
     let mut table_refresh = None::<Receiver<Vec<String>>>;
     let mut table_errors = Vec::new();
+    let mut oraja = crate::oraja_runtime::Runtime::default();
+    let mut oraja_watch = crate::oraja_runtime::Watch::default();
+    let mut oraja_error = None;
     let mut overlay_key = None;
     let mut overlay_error = None;
     let mut pending_command = None;
@@ -460,6 +470,9 @@ fn run(
         let running = process_sources(&mut system, &config);
         for source in previous.difference(&running) {
             pending_review.insert(*source, 3);
+        }
+        if let Some(source) = oraja_watch.change(&config) {
+            changed_sources.insert(source);
         }
         let mut review = false;
         let periodic = last_full_scan.is_none_or(|at| at.elapsed() >= Duration::from_secs(30));
@@ -608,6 +621,14 @@ fn run(
                 config.light_theme,
             );
         }
+        let exited = crate::oraja_runtime::selected(&config)
+            .is_some_and(|(s, _, _)| previous.contains(&s) && !running.contains(&s));
+        let error = oraja
+            .update(&dir, &config, &data, reload || force, exited)
+            .err()
+            .map(|e| format!("oraja_helper: {e:#}"));
+        changed |= error != oraja_error;
+        oraja_error = error;
         // OBS follows fixed filenames even when the selected game changes. Refresh
         // the daily page at midnight JST even if no new result has arrived.
         let key = (config.generic_overlay.clone(), crate::model::today());
@@ -627,6 +648,7 @@ fn run(
             data.running = running.clone();
             data.error = config_error
                 .clone()
+                .or_else(|| oraja_error.clone())
                 .or_else(|| overlay_error.clone())
                 .or_else(|| ksm_capture_error.clone())
                 .or_else(|| {
@@ -650,10 +672,29 @@ fn run(
             .map(Ok)
             .unwrap_or_else(|| commands.recv_timeout(Duration::from_secs(2)))
         {
+            Ok(Command::Shutdown) => break,
             Ok(Command::Refresh) => {
                 next_scan = true;
                 force = true;
                 table_refresh_requested = true;
+            }
+            Ok(Command::ImportOraja {
+                source,
+                root,
+                profile,
+                dir: helper,
+            }) => {
+                config_error = crate::oraja_legacy::import(
+                    &dir.join("oraja"),
+                    &helper,
+                    source,
+                    &root,
+                    &profile,
+                )
+                .err()
+                .map(|e| format!("playlog.orh: {e:#}"));
+                force = true;
+                config_changed = true;
             }
             Ok(Command::ImportSdvx) => {
                 data.loading = true;
@@ -732,7 +773,7 @@ fn run(
             Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    Ok(())
+    oraja.finish(&dir)
 }
 
 pub fn check_imports() -> Result<()> {

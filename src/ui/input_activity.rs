@@ -1,12 +1,6 @@
 use super::*;
 use crate::input_overlay::{InputOverlay, SLOTS};
 
-impl Drop for Dashboard {
-    fn drop(&mut self) {
-        self.live_input.stop();
-    }
-}
-
 impl Dashboard {
     pub(super) fn publish_input_totals(&self) {
         if let Some(server) = &self.input_overlay {

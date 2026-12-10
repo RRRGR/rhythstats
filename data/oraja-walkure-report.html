@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>Walkure リコメンド</title>
+<style>
+body { font: 16px system-ui; background: #101724; color: #edf2ff; max-width: 1100px; margin: auto; padding: 2rem }
+table { border-collapse: collapse; width: 100% }
+td, th { padding: .4rem; border-bottom: 1px solid #42516a; text-align: left }
+a { color: #9ed4ff }
+</style>
+<h1>Walkure リコメンド</h1>
+<p id="rating"></p>
+<main></main>
+<script src="walkure_recommendations_data.js"></script>
+<script>
+const report = window.__ORAJA_HELPER_WALKURE__;
+const rating = document.querySelector("#rating");
+if (!report || report.message) {
+    rating.textContent = report?.message || "集計中…";
+} else {
+    rating.textContent = "★" + report.playerRating.playerStarRating.toFixed(2)
+        + "（対象スコア " + report.matchedScoreCount + " 件）";
+    renderTable("リコメンド", report.recommendation);
+    renderTable("逆リコメンド", report.reverseRecommendation);
+}
+
+function renderTable(title, records) {
+    const main = document.querySelector("main");
+    const heading = document.createElement("h2");
+    heading.textContent = title;
+    const table = document.createElement("table");
+    const header = table.createTHead().insertRow();
+    for (const label of ["曲名", "ランプ", "推定クリア率"]) {
+        const cell = document.createElement("th");
+        cell.textContent = label;
+        header.append(cell);
+    }
+    const body = table.createTBody();
+    for (const result of records) {
+        const row = body.insertRow();
+        const cell = row.insertCell();
+        const chart = result.chartEntry;
+        if (chart.sha256) {
+            const link = document.createElement("a");
+            const suffix = chart.entryType === "course" ? "/course_ranking" : "";
+            link.href = "https://rianir.halfmoon.jp/ranking" + suffix
+                + "?sha256=" + encodeURIComponent(chart.sha256);
+            link.textContent = chart.name;
+            cell.append(link);
+        } else {
+            cell.textContent = chart.name;
+        }
+        row.insertCell().textContent = result.targetClearLamp || result.clearLamp;
+        row.insertCell().textContent = result.recommendationProbabilityPercent + "%";
+    }
+    main.append(heading, table);
+}
+</script>
+</html>

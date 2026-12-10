@@ -118,6 +118,7 @@ struct Dashboard {
     committed: Config,
     commands: Sender<Command>,
     updates: Receiver<Data>,
+    worker_thread: Option<std::thread::JoinHandle<()>>,
     data: Data,
     loading: bool,
     ui_error: Option<String>,
@@ -127,6 +128,18 @@ struct Dashboard {
     image_status: Option<String>,
     image_busy: bool,
     image_copy: bool,
+}
+
+impl Drop for Dashboard {
+    fn drop(&mut self) {
+        self.live_input.stop();
+        if crate::oraja_runtime::selected(&self.config).is_some() {
+            let _ = self.commands.send(Command::Shutdown);
+            if let Some(thread) = self.worker_thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
 }
 
 impl Dashboard {
@@ -158,7 +171,7 @@ impl Dashboard {
         } else {
             (None, None)
         };
-        let (commands, updates) = worker::start(config.clone());
+        let (commands, updates, worker_thread) = worker::start(config.clone());
         let (image_sender, image_results) = std::sync::mpsc::channel();
         cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor()
@@ -199,6 +212,7 @@ impl Dashboard {
             chart_page: 0,
             sdvx_vf_only: false,
             review_updates: false,
+            worker_thread: Some(worker_thread),
             committed: config.clone(),
             config,
             commands,
@@ -1784,9 +1798,9 @@ impl Dashboard {
                     row().flex_wrap().gap_2().children(
                         [
                             (OrajaMode::Off, self.t("無効")),
-                            (OrajaMode::Beatoraja, "beatoraja / LR2oraja"),
-                            (OrajaMode::Bmz, "BMZ Player"),
-                            (OrajaMode::Helper, "oraja_helper"),
+                            (OrajaMode::Beatoraja, "Rust · beatoraja / LR2oraja"),
+                            (OrajaMode::Bmz, "Rust · BMZ Player"),
+                            (OrajaMode::Helper, "Python · oraja_helper"),
                         ]
                         .into_iter()
                         .enumerate()
@@ -1800,6 +1814,66 @@ impl Dashboard {
                         }),
                     ),
                 );
+                if let Some((game, root, profile)) = crate::oraja_runtime::selected(&self.config) {
+                    item = item.child(
+                        button("oraja-folder", 0, self.t("OBS 出力フォルダーを開く"), false)
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.reveal_path(&worker::data_dir().join("oraja"))
+                            })),
+                    );
+                    if !root.as_os_str().is_empty() {
+                        let label = format!(
+                            "{} ({}, {})",
+                            self.t("このプロフィールに playlog.orh を取り込む"),
+                            game.label(),
+                            profile
+                        );
+                        item = item.child(button("oraja-import", 0, label, false).on_click(
+                            cx.listener(|state, _, window, cx| {
+                                let Some((source, root, profile)) =
+                                    crate::oraja_runtime::selected(&state.config)
+                                else {
+                                    return;
+                                };
+                                let (root, profile) = (root.to_owned(), profile.to_owned());
+                                let result = cx.prompt_for_paths(PathPromptOptions {
+                                    files: false,
+                                    directories: true,
+                                    multiple: false,
+                                    prompt: Some(state.t("oraja_helper フォルダー").into()),
+                                });
+                                cx.spawn_in(window, async move |this, cx| {
+                                    if let Ok(result) = result.await {
+                                        let _ = this.update_in(cx, |state, _, cx| {
+                                            match result {
+                                                Ok(Some(paths)) => {
+                                                    if let Some(dir) = paths.into_iter().next() {
+                                                        state.loading = state
+                                                            .commands
+                                                            .send(Command::ImportOraja {
+                                                                source,
+                                                                root,
+                                                                profile,
+                                                                dir,
+                                                            })
+                                                            .is_ok();
+                                                    }
+                                                }
+                                                Err(e) => {
+                                                    state.ui_error =
+                                                        Some(format!("oraja_helper: {e:#}"))
+                                                }
+                                                Ok(None) => {}
+                                            }
+                                            cx.notify();
+                                        });
+                                    }
+                                })
+                                .detach();
+                            }),
+                        ));
+                    }
+                }
                 if self.config.oraja_mode == OrajaMode::Helper {
                     let helper_path = &self.config.oraja_helper_path;
                     let label = if helper_path.as_os_str().is_empty() {

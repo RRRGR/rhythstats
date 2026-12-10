@@ -280,7 +280,7 @@ fn add_course_files(
     }
     Ok(())
 }
-fn lamp(n: i64) -> Option<Lamp> {
+pub(crate) fn lamp(n: i64) -> Option<Lamp> {
     let name = match n {
         0 => "No Play",
         1 => "Failed",
@@ -300,7 +300,7 @@ fn lamp(n: i64) -> Option<Lamp> {
         name: name.to_string(),
     })
 }
-fn bmz_lamp(s: &str) -> Option<Lamp> {
+pub(crate) fn bmz_lamp(s: &str) -> Option<Lamp> {
     let n = match s.to_ascii_lowercase().replace(['_', ' ', '-'], "").as_str() {
         "noplay" => 0,
         "failed" | "fail" => 1,
@@ -469,7 +469,7 @@ pub(super) fn profile_or<'a>(name: &'a str, default: &'a str) -> &'a str {
     }
 }
 
-pub(super) fn bmz_root(root: &Path) -> PathBuf {
+pub(crate) fn bmz_root(root: &Path) -> PathBuf {
     if root.join("library.db").exists() {
         return root.to_owned();
     }

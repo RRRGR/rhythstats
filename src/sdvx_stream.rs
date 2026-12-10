@@ -295,7 +295,11 @@ fn receive(ws: &mut WebSocket<TcpStream>) -> Result<Value> {
     }
 }
 
-fn obs_request(ws: &mut WebSocket<TcpStream>, method: &str, data: Value) -> Result<Value> {
+pub(crate) fn obs_request(
+    ws: &mut WebSocket<TcpStream>,
+    method: &str,
+    data: Value,
+) -> Result<Value> {
     ws.send(Message::text(
         json!({"op":6,"d":{"requestType":method,"requestId":method,"requestData":data}})
             .to_string(),
@@ -311,7 +315,7 @@ fn obs_request(ws: &mut WebSocket<TcpStream>, method: &str, data: Value) -> Resu
     Ok(response["d"]["responseData"].clone())
 }
 
-fn switch_obs(address: &str, scene: &Scene) -> Result<()> {
+pub(crate) fn obs_connect(address: &str) -> Result<WebSocket<TcpStream>> {
     let addr = address.to_socket_addrs()?.next().context("OBS address")?;
     let timeout = Duration::from_secs(3);
     let socket = TcpStream::connect_timeout(&addr, timeout).context("connecting to OBS")?;
@@ -333,6 +337,11 @@ fn switch_obs(address: &str, scene: &Scene) -> Result<()> {
     }
     ws.send(Message::text(json!({"op":1,"d":identify}).to_string()))?;
     ensure!(receive(&mut ws)?["op"] == 2, "OBS identification failed");
+    Ok(ws)
+}
+
+fn switch_obs(address: &str, scene: &Scene) -> Result<()> {
+    let mut ws = obs_connect(address)?;
     let scene_name = if scene.scene.is_empty() {
         obs_request(&mut ws, "GetCurrentProgramScene", json!({}))?["currentProgramSceneName"]
             .as_str()
