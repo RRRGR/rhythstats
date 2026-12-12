@@ -57,6 +57,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        if: github.ref == 'refs/tags/v0.3.0'
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -70,3 +74,10 @@ jobs:
           assets=(dist/*)
           test "${#assets[@]}" -eq 5
           gh release create "$RELEASE_TAG" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes --draft
+      - name: Publish v0.3.0 with English release notes
+        if: github.ref == 'refs/tags/v0.3.0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh release view v0.3.0 --json assets --jq '.assets | length')" -eq 5
+          gh release edit v0.3.0 --title "RhythStats v0.3.0" --notes-file releases/v0.3.0.md --draft=false
