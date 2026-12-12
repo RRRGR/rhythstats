@@ -347,5 +347,41 @@ mod platform {
 #[cfg(windows)]
 pub use platform::show;
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+pub fn show(text: Option<String>) {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+        sync::{mpsc, OnceLock},
+    };
+    static SENDER: OnceLock<mpsc::Sender<Option<String>>> = OnceLock::new();
+    let sender = SENDER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<Option<String>>();
+        std::thread::spawn(move || {
+            let mut child = match Command::new("python3")
+                .args(["-u", "-c", include_str!("oraja_window_unix.py")])
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                Ok(child) => child,
+                Err(_) => return,
+            };
+            if let Some(mut input) = child.stdin.take() {
+                while let Ok(text) = rx.recv() {
+                    if writeln!(input, "{}", serde_json::to_string(&text).unwrap()).is_err() {
+                        break;
+                    }
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+        });
+        tx
+    });
+    let _ = sender.send(text);
+}
+
+#[cfg(not(any(windows, unix)))]
 pub fn show(_text: Option<String>) {}

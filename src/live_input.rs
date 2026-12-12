@@ -99,7 +99,18 @@ fn acquire_storage(path: &std::path::Path) -> std::io::Result<fs::File> {
     options.read(true).write(true).create(true);
     #[cfg(windows)]
     options.share_mode(0);
-    options.open(path)
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        extern "C" {
+            fn flock(fd: i32, operation: i32) -> i32;
+        }
+        if unsafe { flock(file.as_raw_fd(), 2 | 4) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(file)
 }
 
 struct State {
@@ -318,8 +329,222 @@ fn replace_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result
     fs::rename(from, to)
 }
 
-#[cfg(not(windows))]
-fn capture(_service: LiveInput, _path: std::path::PathBuf) {}
+#[cfg(target_os = "linux")]
+fn capture(service: LiveInput, path: std::path::PathBuf) {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+
+    #[repr(C)]
+    #[derive(Clone, Copy, Default)]
+    struct Event {
+        seconds: std::ffi::c_long,
+        microseconds: std::ffi::c_long,
+        kind: u16,
+        code: u16,
+        value: i32,
+    }
+    struct Device {
+        id: u32,
+        file: fs::File,
+        axes: [Option<i32>; 6],
+    }
+    let mut devices: Vec<Device> = Vec::new();
+    let mut last_probe = Instant::now() - Duration::from_secs(3);
+    let mut last_save = Instant::now();
+    let mut held_axes: Vec<(Binding, Instant)> = Vec::new();
+    loop {
+        let (stopped, enabled) = {
+            let state = service.0.lock().unwrap();
+            (state.stopped, state.saved.enabled)
+        };
+        if stopped {
+            save(&service, &path);
+            break;
+        }
+        if enabled && last_probe.elapsed() >= Duration::from_secs(2) {
+            last_probe = Instant::now();
+            if let Ok(entries) = fs::read_dir("/dev/input") {
+                for entry in entries.flatten() {
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    let Some(id) = name
+                        .strip_prefix("event")
+                        .and_then(|s| s.parse::<u32>().ok())
+                    else {
+                        continue;
+                    };
+                    if devices.iter().any(|d| d.id == id) {
+                        continue;
+                    }
+                    // Linux O_NONBLOCK, so stopping capture never waits on an idle device.
+                    if let Ok(file) = fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags(0x800)
+                        .open(entry.path())
+                    {
+                        devices.push(Device {
+                            id,
+                            file,
+                            axes: [None; 6],
+                        });
+                    }
+                }
+            }
+            if devices.is_empty() {
+                service.0.lock().unwrap().error = Some(
+                    "No readable input devices in /dev/input; check device permissions".into(),
+                );
+            } else {
+                let mut state = service.0.lock().unwrap();
+                if state.error.as_deref()
+                    == Some("No readable input devices in /dev/input; check device permissions")
+                {
+                    state.error = None;
+                }
+            }
+        }
+        if enabled {
+            devices.retain_mut(|device| loop {
+                let mut event = Event::default();
+                let bytes = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        (&mut event as *mut Event).cast::<u8>(),
+                        std::mem::size_of::<Event>(),
+                    )
+                };
+                match device.file.read(bytes) {
+                    Ok(n) if n == bytes.len() => {}
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    _ => return false,
+                }
+                if event.kind == 1 && event.value != 2 {
+                    let binding = if event.code < 0x100 {
+                        Binding::Keyboard {
+                            scan: event.code,
+                            extended: false,
+                        }
+                    } else if event.code < 0x200 {
+                        Binding::Controller {
+                            device: device.id,
+                            button: (event.code - 0x100) as u8,
+                        }
+                    } else {
+                        continue;
+                    };
+                    service.transition(binding, event.value != 0);
+                } else if event.kind == 3 && event.code < 6 {
+                    let axis = event.code as usize;
+                    if let Some(previous) = device.axes[axis] {
+                        let delta = i64::from(event.value) - i64::from(previous);
+                        if delta.abs() >= 512 {
+                            let binding = Binding::ControllerAxis {
+                                device: device.id,
+                                axis: axis as u8,
+                                positive: delta > 0,
+                            };
+                            service.transition(binding.clone(), true);
+                            held_axes.push((binding, Instant::now()));
+                        }
+                    }
+                    device.axes[axis] = Some(event.value);
+                }
+            });
+            held_axes.retain(|(binding, time)| {
+                if time.elapsed() >= Duration::from_millis(100) {
+                    service.transition(binding.clone(), false);
+                    false
+                } else {
+                    true
+                }
+            });
+        } else {
+            devices.clear();
+            held_axes.clear();
+        }
+        if last_save.elapsed() >= Duration::from_secs(1) {
+            save(&service, &path);
+            last_save = Instant::now();
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn capture(service: LiveInput, path: std::path::PathBuf) {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGEventSourceKeyState(state: u32, key: u16) -> bool;
+        fn CGPreflightListenEventAccess() -> bool;
+        fn CGRequestListenEventAccess() -> bool;
+    }
+    let mut previous = [false; 128];
+    let mut last_save = Instant::now();
+    let mut last_check = Instant::now() - Duration::from_secs(2);
+    let mut authorized = false;
+    let mut was_enabled = false;
+    loop {
+        let (stopped, enabled) = {
+            let state = service.0.lock().unwrap();
+            (state.stopped, state.saved.enabled)
+        };
+        if stopped {
+            save(&service, &path);
+            break;
+        }
+        if enabled && !was_enabled && !unsafe { CGPreflightListenEventAccess() } {
+            unsafe { CGRequestListenEventAccess() };
+        }
+        was_enabled = enabled;
+        if enabled && last_check.elapsed() >= Duration::from_secs(1) {
+            last_check = Instant::now();
+            authorized = unsafe { CGPreflightListenEventAccess() };
+            let mut state = service.0.lock().unwrap();
+            const ERROR: &str =
+                "Input Monitoring permission is required for global keyboard capture";
+            if !authorized {
+                state.error = Some(ERROR.into());
+            } else if state.error.as_deref() == Some(ERROR) {
+                state.error = None;
+            }
+        }
+        if enabled && authorized {
+            for (key, was_down) in previous.iter_mut().enumerate() {
+                let down = unsafe { CGEventSourceKeyState(0, key as u16) };
+                if down != *was_down {
+                    service.transition(
+                        Binding::Keyboard {
+                            scan: key as u16,
+                            extended: false,
+                        },
+                        down,
+                    );
+                    *was_down = down;
+                }
+            }
+        } else {
+            previous.fill(false);
+        }
+        if last_save.elapsed() >= Duration::from_secs(1) {
+            save(&service, &path);
+            last_save = Instant::now();
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+fn capture(service: LiveInput, path: std::path::PathBuf) {
+    service.0.lock().unwrap().error =
+        Some("Global input capture is unavailable on this platform".into());
+    loop {
+        if service.0.lock().unwrap().stopped {
+            save(&service, &path);
+            break;
+        }
+        save(&service, &path);
+        thread::sleep(Duration::from_secs(1));
+    }
+}
 
 #[cfg(windows)]
 fn capture(service: LiveInput, path: std::path::PathBuf) {

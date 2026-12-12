@@ -214,7 +214,104 @@ impl Pipe {
             thread: Some(thread),
         })
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    pub fn open(source: Source) -> std::io::Result<Self> {
+        let path = std::env::var_os("RHYTHSTATS_ORAJA_SOCKET")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::env::temp_dir().join("oraja_helper.sock"));
+        Self::open_unix(source, &path)
+    }
+
+    #[cfg(unix)]
+    fn open_unix(source: Source, path: &std::path::Path) -> std::io::Result<Self> {
+        use std::{
+            io::Read,
+            os::unix::{
+                fs::{MetadataExt, PermissionsExt},
+                net::UnixListener,
+            },
+            time::Duration,
+        };
+        // Never remove a pre-existing endpoint: it may belong to another instance.
+        let socket = UnixListener::bind(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        let metadata = std::fs::symlink_metadata(path)?;
+        let identity = (metadata.dev(), metadata.ino());
+        let path = path.to_owned();
+        socket.set_nonblocking(true)?;
+        let (output, events) = mpsc::sync_channel(256);
+        let (stop, shutdown) = mpsc::channel();
+        let selection = crate::oraja_selection::Listener::default();
+        let listener = selection.clone();
+        let thread = std::thread::spawn(move || {
+            let stopping = || !matches!(shutdown.try_recv(), Err(mpsc::TryRecvError::Empty));
+            'server: while !stopping() {
+                let (mut stream, _) = match socket.accept() {
+                    Ok(connection) => connection,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(50));
+                        continue;
+                    }
+                    Err(_) => break,
+                };
+                if stream
+                    .set_read_timeout(Some(Duration::from_millis(50)))
+                    .is_err()
+                {
+                    continue;
+                }
+                let mut buffer = Vec::new();
+                let mut chunk = [0; 8192];
+                while !stopping() {
+                    match stream.read(&mut chunk) {
+                        Ok(0) => break,
+                        Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock
+                                    | std::io::ErrorKind::TimedOut
+                                    | std::io::ErrorKind::Interrupted
+                            ) =>
+                        {
+                            continue
+                        }
+                        Err(_) => break,
+                    }
+                    if buffer.len() > 1024 * 1024 {
+                        buffer.clear();
+                        break;
+                    }
+                    while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
+                        let line: Vec<_> = buffer.drain(..=end).collect();
+                        if let Some(event) = parse(&line, source) {
+                            listener.event(&event);
+                            if output.send(event).is_err() {
+                                break 'server;
+                            }
+                        }
+                    }
+                }
+                if let Some(event) = parse(&buffer, source) {
+                    listener.event(&event);
+                    if output.send(event).is_err() {
+                        break;
+                    }
+                }
+            }
+            if std::fs::symlink_metadata(&path).is_ok_and(|m| (m.dev(), m.ino()) == identity) {
+                let _ = std::fs::remove_file(path);
+            }
+        });
+        Ok(Self {
+            selection,
+            events,
+            stop,
+            thread: Some(thread),
+        })
+    }
+
+    #[cfg(not(any(windows, unix)))]
     pub fn open(_: Source) -> std::io::Result<Self> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
@@ -234,6 +331,26 @@ impl Drop for Pipe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
+    #[test]
+    fn unix_socket_receives_clients_and_releases_endpoint() {
+        use std::{io::Write, os::unix::net::UnixStream, time::Duration};
+        let path =
+            std::env::temp_dir().join(format!("rhythstats-oraja-test-{}.sock", std::process::id()));
+        let server = Pipe::open_unix(Source::Bmz, &path).unwrap();
+        for sequence in 0..4 {
+            let mut writer = UnixStream::connect(&path).unwrap();
+            writeln!(writer, "{}", serde_json::json!({"source":"bmz-player","scene":"play","title":sequence.to_string()})).unwrap();
+            drop(writer);
+            assert_eq!(
+                server.events.recv_timeout(Duration::from_secs(3)).unwrap()["title"],
+                sequence.to_string()
+            );
+        }
+        drop(server);
+        assert!(!path.exists());
+        let _again = Pipe::open_unix(Source::Bmz, &path).unwrap();
+    }
     #[cfg(windows)]
     #[test]
     fn receives_short_lived_clients_and_releases_endpoint() {
