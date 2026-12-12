@@ -1548,7 +1548,7 @@ impl Dashboard {
                                 } else {
                                     "□"
                                 },
-                                self.t("Windows 起動時に起動")
+                                self.t("ログイン時に起動")
                             ),
                             self.auto_start == Some(true),
                         )
@@ -2160,7 +2160,7 @@ impl Render for Dashboard {
             Tab::History => "保存されたプレー、自己ベスト、記録更新",
             Tab::Stats => "譜面ごとのベストスコア、最小ミス率、最高ランプを集計します。",
             Tab::Sdvx => "SDVX のベストスコアと VOLFORCE",
-            Tab::Settings => "言語、Windows 起動時の動作、ゲームの保存先",
+            Tab::Settings => "言語、ログイン時の動作、ゲームの保存先",
         };
         let mut content = column().gap_5().w_full().max_w(px(1320.)).child(
             column()
@@ -2340,6 +2340,7 @@ fn launch_oraja_helper(dir: &std::path::Path) -> anyhow::Result<()> {
     anyhow::ensure!(dir.is_dir(), "oraja_helper folder: {}", dir.display());
     let exe = dir.join("oraja_helper.exe");
     let script = dir.join("oraja_helper.pyw");
+    #[cfg(windows)]
     let mut command = if exe.is_file() {
         std::process::Command::new(exe)
     } else {
@@ -2357,6 +2358,26 @@ fn launch_oraja_helper(dir: &std::path::Path) -> anyhow::Result<()> {
             command
         };
         command.arg(script);
+        command
+    };
+    #[cfg(unix)]
+    let mut command = if script.is_file() {
+        let local = dir.join(".venv/bin/python3");
+        let mut command = std::process::Command::new(if local.is_file() {
+            local
+        } else {
+            "python3".into()
+        });
+        command.arg(script);
+        command
+    } else {
+        anyhow::ensure!(
+            exe.is_file(),
+            "oraja_helper.pyw / oraja_helper.exe: {}",
+            dir.display()
+        );
+        let mut command = std::process::Command::new("wine");
+        command.arg(exe);
         command
     };
     command.current_dir(dir).spawn()?;

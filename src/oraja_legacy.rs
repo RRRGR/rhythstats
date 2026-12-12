@@ -22,7 +22,13 @@ fn decode(helper_dir: &Path) -> Result<Vec<Value>> {
     if !file.is_file() {
         bail!("playlog.orh was not found in {}", helper_dir.display());
     }
+    #[cfg(unix)]
+    let local = helper_dir.join(".venv/bin/python3");
+    #[cfg(unix)]
+    let candidates = [(local.as_path(), false), (Path::new("python3"), false)];
+    #[cfg(windows)]
     let local = helper_dir.join(".venv/Scripts/python.exe");
+    #[cfg(windows)]
     let candidates = [
         (local.as_path(), false),
         (Path::new("py.exe"), true),

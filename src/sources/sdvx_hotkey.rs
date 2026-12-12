@@ -72,7 +72,7 @@ fn key_down() -> bool {
     unsafe { GetAsyncKeyState(VK_F6) < 0 }
 }
 #[cfg(target_os = "linux")]
-fn key_down() -> bool {
+mod x11 {
     use std::ffi::{c_char, c_int, c_ulong, c_void};
     #[link(name = "X11")]
     unsafe extern "C" {
@@ -81,18 +81,34 @@ fn key_down() -> bool {
         fn XKeysymToKeycode(display: *mut c_void, keysym: c_ulong) -> u8;
         fn XQueryKeymap(display: *mut c_void, keys: *mut c_char) -> c_int;
     }
-    unsafe {
-        let display = XOpenDisplay(std::ptr::null());
-        if display.is_null() {
-            return false;
+
+    // Keep the connection local to the listener thread across polls.
+    struct Display(*mut c_void);
+    impl Drop for Display {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { XCloseDisplay(self.0) };
+            }
         }
-        let code = XKeysymToKeycode(display, 0xffc3); // XK_F6
-        let mut keys = [0 as c_char; 32];
-        XQueryKeymap(display, keys.as_mut_ptr());
-        XCloseDisplay(display);
-        code != 0 && (keys[code as usize / 8] as u8 & (1 << (code % 8))) != 0
+    }
+
+    pub(super) fn key_down() -> bool {
+        thread_local! {
+            static DISPLAY: Display = Display(unsafe { XOpenDisplay(std::ptr::null()) });
+        }
+        DISPLAY.with(|display| {
+            if display.0.is_null() {
+                return false;
+            }
+            let code = unsafe { XKeysymToKeycode(display.0, 0xffc3) }; // XK_F6
+            let mut keys = [0 as c_char; 32];
+            unsafe { XQueryKeymap(display.0, keys.as_mut_ptr()) };
+            code != 0 && (keys[code as usize / 8] as u8 & (1 << (code % 8))) != 0
+        })
     }
 }
+#[cfg(target_os = "linux")]
+use x11::key_down;
 #[cfg(target_os = "macos")]
 fn key_down() -> bool {
     #[link(name = "CoreGraphics", kind = "framework")]

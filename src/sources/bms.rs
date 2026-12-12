@@ -477,8 +477,7 @@ pub(crate) fn bmz_root(root: &Path) -> PathBuf {
     if portable.join("library.db").is_file() || portable.join("config.toml").is_file() {
         return portable;
     }
-    std::env::var_os("APPDATA")
-        .map(PathBuf::from)
+    dirs::data_dir()
         .map(|p| p.join("BMZ Player"))
         .unwrap_or_else(|| root.to_owned())
 }

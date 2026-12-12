@@ -141,7 +141,7 @@ fn post_result(url: &str, play: &Play, path: &Path) -> Result<()> {
         play.lamp.as_ref().map_or("", |l| &l.name)
     );
     let payload = json!({"content":content,"allowed_mentions":{"parse":[]}}).to_string();
-    let mut cmd = Command::new("curl.exe");
+    let mut cmd = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -170,7 +170,7 @@ fn post_result(url: &str, play: &Play, path: &Path) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .context("starting curl.exe for Discord")?;
+        .context("starting curl for Discord")?;
     child
         .stdin
         .take()

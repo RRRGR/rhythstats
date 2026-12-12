@@ -111,10 +111,17 @@ impl Runtime {
             let settings: serde_json::Value = serde_json::from_slice(&fs::read(path)?)?;
             if settings["enable_autotweet"].as_bool() == Some(true) {
                 let text = oraja_overlay::daily_summary(day, stats);
-                std::process::Command::new("rundll32.exe")
-                    .arg("url.dll,FileProtocolHandler")
-                    .arg(oraja_overlay::intent(&text))
-                    .spawn()?;
+                #[cfg(windows)]
+                let mut browser = {
+                    let mut command = std::process::Command::new("rundll32.exe");
+                    command.arg("url.dll,FileProtocolHandler");
+                    command
+                };
+                #[cfg(target_os = "macos")]
+                let mut browser = std::process::Command::new("open");
+                #[cfg(target_os = "linux")]
+                let mut browser = std::process::Command::new("xdg-open");
+                browser.arg(oraja_overlay::intent(&text)).spawn()?;
             }
         }
         Ok(())

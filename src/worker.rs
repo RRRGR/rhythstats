@@ -54,8 +54,7 @@ pub fn data_dir() -> PathBuf {
     if let Some(directory) = std::env::var_os("RHYTHSTATS_DATA_DIR") {
         return directory.into();
     }
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
+    dirs::data_local_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("RhythStats")
 }
@@ -218,6 +217,15 @@ fn combine_sdvx(imported: &mut Vec<Play>, captured: Vec<Play>) {
     }
 }
 
+// Compare native launchers and Windows game names against one list.
+pub(crate) fn game_name(name: &str) -> String {
+    let mut name = name.to_lowercase();
+    if cfg!(unix) && !name.ends_with(".exe") {
+        name.push_str(".exe");
+    }
+    name
+}
+
 fn process_sources(system: &mut System, config: &Config) -> BTreeSet<Source> {
     system.refresh_processes_specifics(
         ProcessesToUpdate::All,
@@ -230,11 +238,36 @@ fn process_sources(system: &mut System, config: &Config) -> BTreeSet<Source> {
         .processes()
         .values()
         .filter_map(|process| {
-            let name = process.name().to_string_lossy().to_lowercase();
+            let name = game_name(&process.name().to_string_lossy());
+            // Linux truncates comm to 15 bytes. Wine can also expose its own
+            // loader as the executable and the game as argv[0].
+            #[cfg(unix)]
+            let name = {
+                let native = process.exe().and_then(|exe| exe.file_name());
+                let argv = process
+                    .cmd()
+                    .first()
+                    .and_then(|s| s.to_str())
+                    .and_then(|s| s.rsplit(['/', '\\']).next())
+                    .filter(|s| s.to_ascii_lowercase().ends_with(".exe"));
+                if let Some(game) = argv {
+                    game_name(game)
+                } else if process.name().len() >= 15 {
+                    native
+                        .map(|s| game_name(&s.to_string_lossy()))
+                        .unwrap_or(name)
+                } else {
+                    name
+                }
+            };
             if !config.sdvx_exe.as_os_str().is_empty()
-                && process
-                    .exe()
-                    .is_some_and(|exe| sdvx_capture::same_executable(exe, &config.sdvx_exe))
+                && ((cfg!(unix)
+                    && process.cmd().iter().take(2).any(|s| {
+                        sdvx_capture::same_executable(std::path::Path::new(s), &config.sdvx_exe)
+                    }))
+                    || process
+                        .exe()
+                        .is_some_and(|exe| sdvx_capture::same_executable(exe, &config.sdvx_exe)))
             {
                 return Some(Source::Sdvx);
             }
@@ -247,6 +280,9 @@ fn process_sources(system: &mut System, config: &Config) -> BTreeSet<Source> {
                 "osu!.exe" => Some(Source::Osu),
                 "djmax respect v.exe" => Some(Source::Djmax),
                 "rizu.exe" | "soundsphere.exe" => Some(Source::Rizu),
+                "etterna.exe" if cfg!(unix) && !config.etterna.as_os_str().is_empty() => {
+                    Some(Source::Etterna)
+                }
                 "etterna.exe" if !config.etterna.as_os_str().is_empty() => process
                     .exe()
                     .is_some_and(|exe| {
@@ -258,12 +294,15 @@ fn process_sources(system: &mut System, config: &Config) -> BTreeSet<Source> {
                     .then_some(Source::Etterna),
                 "love.exe" | "lovec.exe" => process
                     .exe()
-                    .is_some_and(|exe| exe.starts_with(&config.rizu))
+                    .is_some_and(|exe| {
+                        !config.rizu.as_os_str().is_empty() && exe.starts_with(&config.rizu)
+                    })
                     .then_some(Source::Rizu),
                 "java.exe" | "javaw.exe" => {
-                    let beneath = process
-                        .exe()
-                        .is_some_and(|exe| exe.starts_with(&config.beatoraja));
+                    let beneath = !config.beatoraja.as_os_str().is_empty()
+                        && process
+                            .exe()
+                            .is_some_and(|exe| exe.starts_with(&config.beatoraja));
                     let named = process.cmd().iter().any(|arg| {
                         let arg = arg.to_string_lossy().to_lowercase();
                         arg.contains("beatoraja.jar")

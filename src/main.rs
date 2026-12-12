@@ -38,6 +38,16 @@ fn main() -> anyhow::Result<()> {
     {
         return worker::check_imports();
     }
+    // Finder launches apps without the user's shell PATH (including Homebrew).
+    #[cfg(target_os = "macos")]
+    {
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        let extra = ["/opt/homebrew/bin", "/usr/local/bin"].map(std::path::PathBuf::from);
+        std::env::set_var(
+            "PATH",
+            std::env::join_paths(std::env::split_paths(&path).chain(extra))?,
+        );
+    }
     ui::run();
     Ok(())
 }

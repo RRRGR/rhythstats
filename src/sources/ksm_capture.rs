@@ -34,6 +34,12 @@ impl Tracker {
                 "ksm-enhanced-vertical.exe",
                 "ksm-enhanced.exe",
                 "kshootmania.exe",
+                #[cfg(unix)]
+                "ksm-enhanced-vertical",
+                #[cfg(unix)]
+                "ksm-enhanced",
+                #[cfg(unix)]
+                "kshootmania",
             ] {
                 let exe = root.join(exe);
                 if exe.is_file() && sdvx_capture::capture(&exe, &frame)? {

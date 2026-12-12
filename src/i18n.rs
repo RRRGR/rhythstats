@@ -37,6 +37,23 @@ impl Language {
     }
 
     pub fn font(self) -> &'static str {
+        #[cfg(target_os = "macos")]
+        return match self {
+            Self::Ja => "Hiragino Sans",
+            Self::Ko => "Apple SD Gothic Neo",
+            Self::ZhHans => "PingFang SC",
+            Self::YueHant => "PingFang HK",
+            _ => "Helvetica Neue",
+        };
+        #[cfg(target_os = "linux")]
+        return match self {
+            Self::Ja => "Noto Sans CJK JP",
+            Self::Ko => "Noto Sans CJK KR",
+            Self::ZhHans => "Noto Sans CJK SC",
+            Self::YueHant => "Noto Sans CJK HK",
+            _ => "Noto Sans",
+        };
+        #[cfg(windows)]
         match self {
             Self::Ja => "Yu Gothic UI",
             Self::Ko => "Malgun Gothic",
@@ -101,8 +118,8 @@ impl Language {
                 "譜面名を取得できません: {error}",
             ),
             (
-                "DJMAX Windows OCR unavailable: ",
-                "DJMAX の Windows OCR を使用できません: {error}",
+                "DJMAX OCR unavailable: ",
+                "DJMAX の OCR を使用できません: {error}",
             ),
             ("読み込み: ", "読み込み: {error}"),
             ("保存先: ", "保存先: {error}"),
@@ -173,11 +190,11 @@ const CATALOG: &[(&str, [&str; 6])] = &[
     ]),
     ("{count} 譜面", ["{count} charts", "채보 {count}개", "{count} 个谱面", "{count} 張譜", "{count} banor", "Карт: {count}"]),
     ("譜面ごとのベストスコア、最小ミス率、最高ランプを集計します。", ["Compare each chart's best score, lowest miss rate, and best lamp.", "채보별 최고 점수, 최저 미스율, 최고 램프를 집계합니다.", "汇总各谱面的最高分、最低失误率和最佳通关状态。", "統計每張譜嘅最高分、最低失誤率同最佳通關狀態。", "Jämför varje banas bästa poäng, lägsta missandel och bästa lampstatus.", "Сравнение лучшего счёта, минимальной доли промахов и лучшего статуса прохождения для каждой карты."]),
-    ("言語、Windows 起動時の動作、ゲームの保存先", ["Language, Windows startup, and game folders", "언어, Windows 시작 동작 및 게임 폴더", "语言、Windows 启动行为和游戏文件夹", "語言、Windows 開機設定同遊戲資料夾", "Språk, Windows-start och spelmappar", "Язык, запуск с Windows и папки игр"]),
+    ("言語、ログイン時の動作、ゲームの保存先", ["Language, login settings, and game folders", "언어, 로그인 동작 및 게임 폴더", "语言、登录设置和游戏文件夹", "語言、登入設定同遊戲資料夾", "Språk, inloggning och spelmappar", "Язык, запуск при входе и папки игр"]),
     ("{count} 件の KSM スコアファイルを別譜面として扱います。", ["{count} KSM score files could not be uniquely matched to OS/US v5 and are shown under separate charts.", "OS/US v5에서 일치하는 채보 하나를 찾지 못한 KSM 점수 파일 {count}개는 별도 채보로 표시됩니다.", "{count} 个 KSM 分数文件无法唯一匹配 OS/US v5，作为独立谱面显示。", "有 {count} 個 KSM 成績檔配對唔到唯一嘅 OS/US v5 譜面，會分開顯示。", "{count} KSM-poängfiler kunde inte matchas entydigt mot OS/US v5 och visas under separata banor.", "Файлы результатов KSM ({count}) не удалось однозначно сопоставить с картами OS/US v5; они отображаются отдельно."]),
     ("KSM の不正な値 {bad} 件と読み取りエラー {unreadable} 件をスキップしました。", ["Skipped {bad} invalid KSM values and {unreadable} read errors.", "잘못된 KSM 값 {bad}개와 읽기 오류 {unreadable}개를 건너뛰었습니다.", "已跳过 {bad} 个无效 KSM 值和 {unreadable} 个读取错误。", "已略過 {bad} 個無效 KSM 數值同 {unreadable} 個讀取錯誤。", "Hoppade över {bad} ogiltiga KSM-värden och {unreadable} läsfel.", "Пропущено неверных значений KSM: {bad}; ошибок чтения: {unreadable}."]),
     ("譜面名を取得できません: {error}", ["Could not load chart names: {error}", "채보 이름을 가져올 수 없습니다: {error}", "无法加载谱面名称：{error}", "載入唔到譜面名稱：{error}", "Kunde inte läsa in bannamn: {error}", "Не удалось загрузить названия карт: {error}"]),
-    ("DJMAX の Windows OCR を使用できません: {error}", ["Windows OCR is unavailable for DJMAX: {error}", "DJMAX에 Windows OCR을 사용할 수 없습니다: {error}", "DJMAX 无法使用 Windows OCR：{error}", "DJMAX 用唔到 Windows OCR：{error}", "Windows OCR är inte tillgängligt för DJMAX: {error}", "Windows OCR недоступен для DJMAX: {error}"]),
+    ("DJMAX の OCR を使用できません: {error}", ["OCR is unavailable for DJMAX: {error}", "DJMAX에 OCR을 사용할 수 없습니다: {error}", "DJMAX 无法使用 OCR：{error}", "DJMAX 用唔到 OCR：{error}", "OCR är inte tillgängligt för DJMAX: {error}", "OCR недоступен для DJMAX: {error}"]),
     ("読み込み: {error}", ["Reading: {error}", "읽는 중: {error}", "读取：{error}", "讀取：{error}", "Läser: {error}", "Чтение: {error}"]),
     ("保存先: {error}", ["Storage folder: {error}", "저장 위치: {error}", "存储位置：{error}", "儲存位置：{error}", "Lagringsmapp: {error}", "Папка хранения: {error}"]),
     ("起動設定を変更できませんでした。{error}", ["Could not change startup settings. {error}", "시작 설정을 변경할 수 없습니다. {error}", "无法更改启动设置。{error}", "無法更改啟動設定。{error}", "Kunde inte ändra startinställningarna. {error}", "Не удалось изменить параметры запуска. {error}"]),
@@ -293,7 +310,7 @@ const CATALOG: &[(&str, [&str; 6])] = &[
     ("ベスト記録", ["Personal best", "최고 기록", "最佳成绩", "最佳成績", "Personligt rekord", "Личный рекорд"]),
     ("記録更新", ["Record update", "기록 갱신", "记录更新", "紀錄更新", "Rekorduppdatering", "Обновление рекорда"]),
     ("言語", ["Language", "언어", "语言", "語言", "Språk", "Язык"]),
-    ("Windows 起動時に起動", ["Start with Windows", "Windows 시작 시 실행", "随 Windows 启动", "隨 Windows 啟動", "Starta med Windows", "Запускать вместе с Windows"]),
+    ("ログイン時に起動", ["Start at login", "로그인 시 실행", "登录时启动", "登入時啟動", "Starta vid inloggning", "Запускать при входе"]),
     ("BMZ のルール", ["BMZ rule", "BMZ 규칙", "BMZ 规则", "BMZ 規則", "BMZ-regel", "Правило BMZ"]),
     ("入力方式", ["Input method", "입력 방식", "输入方式", "輸入方式", "Inmatningsmetod", "Способ ввода"]),
     ("すべて", ["All", "전체", "全部", "全部", "Alla", "Все"]),

@@ -423,7 +423,7 @@ fn daily_image(dir: &Path, plays: &[Play], latest: &Play, light_theme: bool) -> 
         .map(String::from)
         .to_vec(),
         empty: String::new(),
-        font: "Yu Gothic UI".into(),
+        font: crate::i18n::Language::Ja.font().into(),
         path: Some(temp.clone()),
         rows,
         stats_rows: None,
@@ -439,7 +439,6 @@ mod tests {
     use super::*;
     use std::net::TcpListener;
 
-    #[cfg(windows)]
     #[test]
     fn live_result_exports_daily_png_and_overlay() {
         let play: Play = serde_json::from_value(json!({
@@ -531,9 +530,16 @@ pub fn edit_settings() -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(e) => return Err(e.into()),
     }
-    Command::new("notepad.exe")
-        .arg(path)
-        .spawn()
-        .context("opening SDVX settings")?;
+    #[cfg(windows)]
+    let mut editor = Command::new("notepad.exe");
+    #[cfg(target_os = "linux")]
+    let mut editor = Command::new("xdg-open");
+    #[cfg(target_os = "macos")]
+    let mut editor = {
+        let mut command = Command::new("open");
+        command.arg("-t");
+        command
+    };
+    editor.arg(path).spawn().context("opening SDVX settings")?;
     Ok(())
 }

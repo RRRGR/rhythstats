@@ -43,7 +43,14 @@ fn steam_registry_path() -> Option<PathBuf> {
 
 #[cfg(not(windows))]
 fn steam_registry_path() -> Option<PathBuf> {
-    None
+    let home = dirs::home_dir()?;
+    [
+        home.join(".steam/steam"),
+        dirs::data_dir()?.join("Steam"),
+        home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+    ]
+    .into_iter()
+    .find(|p| p.is_dir())
 }
 
 fn children(path: &Path) -> Vec<PathBuf> {
@@ -89,7 +96,7 @@ fn steam_libraries(steam: &Path) -> Vec<PathBuf> {
 }
 
 pub(super) fn detect(mut config: Config) -> Config {
-    if let Some(appdata) = env_path("APPDATA") {
+    if let Some(appdata) = dirs::data_dir() {
         let bmz = appdata.join("BMZ Player");
         if config.bmz.as_os_str().is_empty() && bmz.join("library.db").is_file() {
             config.bmz_profile = crate::sources::bms::active_bmz_profile(&bmz)
@@ -125,7 +132,7 @@ pub(super) fn detect(mut config: Config) -> Config {
                 .unwrap_or_default();
         }
     }
-    if let Some(local) = env_path("LOCALAPPDATA") {
+    if let Some(local) = dirs::data_local_dir() {
         let osu = local.join("osu!");
         if config.osu.as_os_str().is_empty()
             && osu.join("scores.db").is_file()
@@ -163,7 +170,7 @@ pub(super) fn detect(mut config: Config) -> Config {
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        match name.as_str() {
+        match crate::worker::game_name(&name).as_str() {
             "beatoraja.exe" | "lr2oraja.exe"
                 if config.beatoraja.as_os_str().is_empty()
                     && root.join("songdata.db").is_file() =>
@@ -208,9 +215,27 @@ pub(super) fn detect(mut config: Config) -> Config {
             _ => {}
         }
     }
-    let user = env_path("USERPROFILE");
+    let user = dirs::home_dir();
     if let Some(user) = &user {
         detect_directories(&mut config, &user.join("Games"), 3);
+    }
+    #[cfg(unix)]
+    if let Some(user) = &user {
+        detect_directories(&mut config, &user.join("Applications"), 2);
+        for root in [
+            user.join(".etterna"),
+            user.join("Library/Application Support/Etterna"),
+        ] {
+            if config.etterna.as_os_str().is_empty() && root.join("Save").is_dir() {
+                config.etterna_profile = crate::sources::etterna::default_profile(&root);
+                config.etterna = root;
+            }
+        }
+        let wine = env_path("WINEPREFIX").unwrap_or_else(|| user.join(".wine"));
+        detect_directories(&mut config, &wine.join("drive_c/Games"), 4);
+        for profile in children(&wine.join("drive_c/users")) {
+            detect_directories(&mut config, &profile.join("AppData/Local/osu!"), 0);
+        }
     }
     let downloads = dirs::download_dir().or_else(|| user.map(|user| user.join("Downloads")));
     if let Some(downloads) = downloads {
@@ -230,10 +255,15 @@ pub(super) fn detect(mut config: Config) -> Config {
     config
 }
 
+fn has_program(root: &Path, stem: &str) -> bool {
+    root.join(format!("{stem}.exe")).is_file()
+        || (cfg!(unix) && (root.join(stem).is_file() || root.join(stem.to_lowercase()).is_file()))
+}
+
 // Inspect the root and descend only as far as the caller requested.
 fn detect_directories(config: &mut Config, root: &Path, remaining_depth: usize) {
     if config.bmz.as_os_str().is_empty()
-        && root.join("bmz-player.exe").is_file()
+        && has_program(root, "bmz-player")
         && (root.join("library.db").is_file() || root.join("data/library.db").is_file())
     {
         config.bmz_profile = crate::sources::bms::active_bmz_profile(root).unwrap_or_else(|| {
@@ -253,13 +283,9 @@ fn detect_directories(config: &mut Config, root: &Path, remaining_depth: usize) 
         config.osu = root.to_owned();
     }
     if config.ksm.as_os_str().is_empty()
-        && [
-            "kshootmania.exe",
-            "ksm-enhanced.exe",
-            "ksm-enhanced-vertical.exe",
-        ]
-        .iter()
-        .any(|exe| root.join(exe).is_file())
+        && ["kshootmania", "ksm-enhanced", "ksm-enhanced-vertical"]
+            .iter()
+            .any(|exe| has_program(root, exe))
     {
         config.ksm_profile = profile(root, "score", "PLAYER", ".");
         config.ksm = root.to_owned();
@@ -270,16 +296,15 @@ fn detect_directories(config: &mut Config, root: &Path, remaining_depth: usize) 
     }
     if config.rizu.as_os_str().is_empty()
         && root.join("userdata").join("data.db").is_file()
-        && ["rizu.exe", "soundsphere.exe"]
+        && ["rizu", "soundsphere"]
             .iter()
-            .any(|exe| root.join(exe).is_file())
+            .any(|exe| has_program(root, exe))
     {
         config.rizu = root.to_owned();
     }
     if config.etterna.as_os_str().is_empty()
         && root.join("Save").is_dir()
-        && (root.join("Etterna.exe").is_file()
-            || root.join("Program").join("Etterna.exe").is_file())
+        && (has_program(root, "Etterna") || has_program(&root.join("Program"), "Etterna"))
     {
         config.etterna_profile = crate::sources::etterna::default_profile(root);
         config.etterna = root.to_owned();
@@ -315,6 +340,20 @@ fn bounded_children(path: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn finds_native_games_without_exe_suffix() {
+        let root = std::env::temp_dir().join(format!("rhythstats-native-{}", std::process::id()));
+        fs::create_dir_all(root.join("userdata")).unwrap();
+        fs::write(root.join("userdata/data.db"), []).unwrap();
+        fs::write(root.join("rizu"), []).unwrap();
+        let mut config = Config::default();
+        detect_directories(&mut config, &root, 0);
+        assert_eq!(config.rizu, root);
+        assert_eq!(crate::worker::game_name("Rizu"), "rizu.exe");
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn respects_directory_depth_limit() {

@@ -644,10 +644,6 @@ fn capture(service: LiveInput, path: std::path::PathBuf) {
                 (&mut hid as *mut HidState).cast(),
             );
             IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
-            if IOHIDManagerOpen(manager, 0) != 0 {
-                service.0.lock().unwrap().error =
-                    Some("Could not open controller input devices".into());
-            }
         }
     }
     let mut previous = [false; 128];
@@ -664,7 +660,19 @@ fn capture(service: LiveInput, path: std::path::PathBuf) {
             save(&service, &path);
             break;
         }
-        if !manager.is_null() {
+        if !manager.is_null() && enabled != was_enabled {
+            if enabled {
+                if unsafe { IOHIDManagerOpen(manager, 0) } != 0 {
+                    service.0.lock().unwrap().error =
+                        Some("Could not open controller input devices".into());
+                }
+            } else {
+                unsafe { IOHIDManagerClose(manager, 0) };
+                hid.axes.clear();
+                hid.held_axes.clear();
+            }
+        }
+        if enabled && !manager.is_null() {
             unsafe {
                 CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, false);
             }
@@ -718,7 +726,9 @@ fn capture(service: LiveInput, path: std::path::PathBuf) {
     }
     if !manager.is_null() {
         unsafe {
-            IOHIDManagerClose(manager, 0);
+            if was_enabled {
+                IOHIDManagerClose(manager, 0);
+            }
             CFRelease(manager);
         }
     }

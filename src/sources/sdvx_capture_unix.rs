@@ -29,6 +29,7 @@ pub(crate) fn capture(exe: &Path, target: &Path) -> Result<bool> {
             .ok()
             .is_some_and(|args| {
                 args.split(|b| *b == 0)
+                    .take(1)
                     .filter_map(|s| std::str::from_utf8(s).ok())
                     .any(|s| same_executable(Path::new(s), exe))
             });

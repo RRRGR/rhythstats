@@ -9,6 +9,9 @@ pub fn get(url: &str) -> Result<(Url, Vec<u8>)> {
         matches!(url.scheme(), "https" | "http"),
         "HTTP(S) URL required"
     );
+    #[cfg(unix)]
+    let curl = "curl";
+    #[cfg(windows)]
     let curl = std::env::var_os("SystemRoot")
         .map(|root| PathBuf::from(root).join("System32/curl.exe"))
         .unwrap_or_else(|| PathBuf::from("curl.exe"));
@@ -47,7 +50,7 @@ pub fn get(url: &str) -> Result<(Url, Vec<u8>)> {
             url.as_str(),
         ])
         .output()
-        .context("curl.exe")?;
+        .context("curl")?;
     ensure!(
         output.status.success(),
         "{}",

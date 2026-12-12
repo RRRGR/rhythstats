@@ -1,10 +1,10 @@
 use image::{imageops::FilterType, GenericImageView};
 
-fn ocr_lines(file: &Path) -> Result<Vec<Value>> {
+fn ocr_lines(file: &Path, language: &str) -> Result<Vec<Value>> {
     let (width, height) = image::image_dimensions(file).context("reading OCR image dimensions")?;
     let output = Command::new("tesseract")
         .arg(file)
-        .args(["stdout", "tsv"])
+        .args(["stdout", "-l", language, "--psm", "11", "tsv"])
         .output()
         .context("starting Tesseract OCR")?;
     if !output.status.success() {
@@ -51,10 +51,17 @@ fn run_ocr(file: Option<&Path>, exe: &Path, text_only: bool) -> Result<Option<Va
         &temp
     };
     let result = (|| -> Result<Value> {
-        let lines = ocr_lines(input)?;
+        let lines = ocr_lines(input, "eng")?;
         let picture = image::open(input).context("opening OCR image")?;
         let (w, h) = picture.dimensions();
         let mut result = serde_json::json!({"lines":lines,"native_lines":[],"width":w,"height":h});
+        if text_only && super::ksm_result::is_result(&result) {
+            // Keep numeric recognition in English. Use Japanese for the song
+            // banner when the optional language data is installed.
+            if let Ok(native) = ocr_lines(input, "jpn+eng") {
+                result["native_lines"] = Value::Array(native);
+            }
+        }
         if !text_only && w >= 100 && h >= 100 {
             let pixel = |x: f64, y: f64| {
                 picture
@@ -86,7 +93,7 @@ fn run_ocr(file: Option<&Path>, exe: &Path, text_only: bool) -> Result<Option<Va
                 .resize_exact(400, 112, FilterType::Lanczos3);
             let crop_path = temp.with_extension("badge.png");
             crop.save(&crop_path)?;
-            let badge = ocr_lines(&crop_path);
+            let badge = ocr_lines(&crop_path, "eng");
             let _ = std::fs::remove_file(&crop_path);
             let badge = badge?
                 .iter()

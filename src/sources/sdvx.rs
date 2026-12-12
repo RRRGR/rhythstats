@@ -24,7 +24,13 @@ pub fn launch(path: &Path) -> Result<()> {
     };
     let exe = dir.join("sdvx_helper.exe");
     anyhow::ensure!(exe.is_file(), "sdvx_helper.exe: {}", exe.display());
+    #[cfg(windows)]
     std::process::Command::new(exe).current_dir(dir).spawn()?;
+    #[cfg(unix)]
+    std::process::Command::new("wine")
+        .arg(exe)
+        .current_dir(dir)
+        .spawn()?;
     Ok(())
 }
 

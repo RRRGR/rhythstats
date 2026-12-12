@@ -264,6 +264,35 @@ fn make_play(data: &Recognition, path: &Path) -> Option<Play> {
         bmz_input: None,
     })
 }
+#[cfg(unix)]
+pub(crate) fn same_executable(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    // Wine normally maps Z: to the Unix root. Never match just a basename
+    // when deciding whether the foreground window may be captured.
+    let value = left.to_string_lossy();
+    let mapped = value
+        .strip_prefix("Z:")
+        .or_else(|| value.strip_prefix("z:"))
+        .map(|s| PathBuf::from(s.replace('\\', "/")));
+    let mapped = mapped.or_else(|| {
+        let relative = value
+            .strip_prefix(r"C:\")
+            .or_else(|| value.strip_prefix(r"c:\"))?;
+        let drive = right.ancestors().find(|dir| dir.ends_with("drive_c"))?;
+        Some(drive.join(relative.replace('\\', "/")))
+    });
+    let left = mapped.as_deref().unwrap_or(left);
+    left == right
+        || (left.file_name() == right.file_name()
+            && left.is_absolute()
+            && right.is_absolute()
+            && left
+                .canonicalize()
+                .is_ok_and(|path| right.canonicalize().is_ok_and(|r| path == r)))
+}
+#[cfg(windows)]
 pub(crate) fn same_executable(left: &Path, right: &Path) -> bool {
     let left = left.to_string_lossy();
     let right = right.to_string_lossy();
@@ -459,6 +488,19 @@ pub(crate) fn capture(_: &Path, _: &Path) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[cfg(unix)]
+    fn wine_paths_require_the_configured_game_directory() {
+        let game = Path::new("/profile/drive_c/Games/game.exe");
+        assert!(same_executable(Path::new(r"C:\Games\game.exe"), game));
+        assert!(same_executable(
+            Path::new(r"Z:\profile\drive_c\Games\game.exe"),
+            game
+        ));
+        assert!(!same_executable(Path::new(r"C:\Other\game.exe"), game));
+        assert!(!same_executable(Path::new("game.exe"), game));
+    }
+
     #[test]
     fn screenshot_identity_is_stable_and_requires_valid_result() {
         let path = std::env::temp_dir().join(format!("rhythstats-sdvx-test-{}", nanos()));
