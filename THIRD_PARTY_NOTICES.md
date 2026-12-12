@@ -33,6 +33,27 @@ The song selection panel uses [Mania Tracker's dan-calc and Prism](https://githu
 MinaCalc and musl math routines. The release dependency notices include the
 shared licenses and the Etterna and musl notices under leoblack-ett.
 
+The musl exponential, logarithm and power routines include the following
+MIT notices. The MIT terms are in `leoblack-ett-0.1.0/native/musl/COPYRIGHT`
+under `dependency-notices/`.
+
+```text
+Copyright (c) 2017-2018, Arm Limited.
+Copyright (c) 2018, Arm Limited.
+SPDX-License-Identifier: MIT
+```
+
+The musl files `erf.c` and `erff.c` carry this notice:
+
+```text
+Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+
+Developed at SunPro, a Sun Microsystems, Inc. business.
+Permission to use, copy, modify, and distribute this
+software is freely granted, provided that this notice
+is preserved.
+```
+
 ## Online difficulty tables
 
 RhythStats retrieves K-Shoot MANIA ratings directly from the public [OS/US v5 difficulty table](https://docs.google.com/spreadsheets/d/13KWwfk0_gyNdVad-8Bhy7F1r2mYRSykh9vC0qx6fSkM/edit#gid=144278610).
