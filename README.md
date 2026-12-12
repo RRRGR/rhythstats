@@ -2,7 +2,7 @@
 
 English | [日本語](README.ja.md)
 
-A Windows rhythm game score viewer and stats tracker built with Rust and GPUI.
+A rhythm game score viewer and stats tracker for Windows, macOS and Linux, built with Rust and GPUI.
 
 ## Supported Games
 
@@ -12,7 +12,7 @@ A Windows rhythm game score viewer and stats tracker built with Rust and GPUI.
 | **beatoraja / LR2oraja** | Score DB, logs, and difficulty table caches |
 | **K-Shoot MANIA** | `.ksc` best scores, live result screen OCR, and OS/US v5 difficulty table |
 | **osu! stable** | Local score/replay data |
-| **DJMAX RESPECT V** | Foreground result screen & Steam screenshot OCR (Windows OCR) |
+| **DJMAX RESPECT V** | Foreground result screen & Steam screenshot OCR (Windows OCR or Tesseract) |
 | **SOUND VOLTEX (PC / Konasute)** | Built-in screen capture (`sv6c.exe`) or `sdvx_helper` v2 DB, plus VOLFORCE |
 | **Rizu** | `userdata\data.db` plays (including osu!mania / BMS / Quaver conversion & AutoMap) |
 | **Etterna** | Local profile scores, rates, judgments, and chart cache |
@@ -21,11 +21,28 @@ A Windows rhythm game score viewer and stats tracker built with Rust and GPUI.
 
 - **Daily Summary & PNG Export**: Aggregates plays by JST day (with optional cross-midnight session grouping) and exports/copies summary images.
 - **Play History & Difficulty Stats**: Tracks per-chart bests, average minimum miss rates, and clear lamp distributions (including BMS Satellite / Stella / NEW GENERATION and KSM OS/US v5 tables).
-- **Keystroke & Playtime Tracking**: Estimates keystrokes and playtime from replays/logs, or measures live raw inputs from keyboards and WinMM controllers in the background.
+- **Keystroke & Playtime Tracking**: Estimates keystrokes and playtime from replays/logs, or measures live raw inputs from keyboards and controllers in the background.
 - **Streaming & Integrations**: Generates OBS browser source HTML files, serves a local input overlay, switches OBS scenes, posts results to Discord, and hosts a LAN mobile view.
 - **Localization & Themes**: Light/Dark themes and UI support for English, Japanese, Korean, Simplified Chinese, Cantonese (Hong Kong), and Swedish.
 
 ## Download & Setup
+
+### macOS and Linux
+
+- On macOS, extract the `macOS-aarch64.app.zip` archive for Apple Silicon or `macOS-x86_64.app.zip` for Intel. Move `RhythStats.app` to Applications. The app is ad hoc signed and has no Apple notarization. Capture needs Screen Recording, Accessibility and Automation permissions. Live input needs Input Monitoring permission.
+- On Linux x86_64, extract `linux-x86_64.tar.gz` and run `./RhythStats/rhythstats`. Install a Vulkan driver. If X11 displays a black window, update the driver. Rendering was verified with Mesa 25.0.7 on a virtual X11 display. Example dependencies for Ubuntu 24.04 follow.
+
+```sh
+sudo apt install libvulkan1 libx11-xcb1 libxkbcommon-x11-0 libwayland-client0 libfontconfig1 fonts-noto-core fonts-noto-cjk curl xdg-utils xclip wl-clipboard xdotool imagemagick tesseract-ocr tesseract-ocr-jpn python3-tk libxfixes3
+```
+
+Use an X11 session for foreground capture, global F6 and the floating selection panel. Native Wayland limits these features. Live input requires read access to the relevant `/dev/input/event*` devices. Relearn bindings when switching platforms or if device IDs change.
+
+Both platforms receive the standard edition only. Game and external helper compatibility depends on their own platform support. Existing `sdvx_helper.db` files can be imported directly. Launching an external Windows helper requires Wine. OCR uses Tesseract with English data and optional Japanese data for KSM titles. Legacy log import uses Python 3 and the selection panel uses Python 3 with Tk. Install these separately on macOS. For selection events, the player or a bridge must connect to `oraja_helper.sock` in the system temporary directory and send the existing JSON messages one per line. Set `RHYTHSTATS_ORAJA_SOCKET` to override the path. Windows named-pipe clients cannot connect directly.
+
+Data is stored in `~/Library/Application Support/RhythStats` on macOS and `$XDG_DATA_HOME/RhythStats` (default `~/.local/share/RhythStats`) on Linux. Override with `RHYTHSTATS_DATA_DIR`. Select game folders in Settings if auto-detection misses them.
+
+### Windows
 
 Download one of the 64-bit Windows archives (Windows 10 1903+ or Windows 11) from Releases and extract it to a writable folder:
 
@@ -77,7 +94,7 @@ Errors are logged to `sdvx-stream-error.txt` in the data folder.
 
 ## Build
 
-Requires Windows (MSVC), Rust stable, Visual Studio C++ Build Tools, and the Windows SDK.
+Use stable Rust. Windows requires Visual Studio C++ Build Tools (MSVC) and the Windows SDK. macOS requires Xcode and its command-line tools. See the [Release workflow](.github/workflows/release.yml) for Linux development packages. Manual runs test the distributions. Only a push of a matching `vX.Y.Z` tag creates a draft release containing all five archives.
 
 ```powershell
 cargo build --locked --release

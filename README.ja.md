@@ -2,7 +2,7 @@
 
 [English](README.md) | 日本語
 
-Rust と GPUI で作られた Windows 用の音楽ゲーム記録ビューア・集計ツールです。
+Rust と GPUI で作られた Windows・macOS・Linux 用の音楽ゲーム記録ビューア・集計ツールです。
 
 ## 対応ゲーム
 
@@ -12,7 +12,7 @@ Rust と GPUI で作られた Windows 用の音楽ゲーム記録ビューア・
 | **beatoraja / LR2oraja** | スコア DB、ログ、難易度表キャッシュ |
 | **K-Shoot MANIA** | `.ksc` のベストスコア、リザルト画面 OCR、OS/US v5 難易度表 |
 | **osu! stable** | ローカルのスコア・リプレイデータ |
-| **DJMAX RESPECT V** | フォアグラウンドの結果画面・Steam スクリーンショットの OCR（Windows 標準 OCR） |
+| **DJMAX RESPECT V** | フォアグラウンドの結果画面・Steam スクリーンショットの OCR（Windows 標準 OCR または Tesseract） |
 | **コナステ版 SOUND VOLTEX** | 画面認識（`sv6c.exe`）または `sdvx_helper` v2 の DB、VOLFORCE 集計 |
 | **Rizu** | `userdata\data.db` のプレー記録（osu!mania / BMS / Quaver 換算・AutoMap 対応） |
 | **Etterna** | ローカルプロフィールのスコア、レート、判定、譜面キャッシュ |
@@ -21,11 +21,28 @@ Rust と GPUI で作られた Windows 用の音楽ゲーム記録ビューア・
 
 - **日次振り返り・画像出力**: 日本時間の日別集計（日またぎセッションの結合にも対応）と、PNG 保存・クリップボードコピーに対応しています。
 - **プレー履歴・難易度別統計**: 譜面ごとのベストスコア、最小ミス率の平均、ランプ分布を表示します（BMS の Satellite / Stella / NEW GENERATION や KSM の OS/US v5 難易度表に対応）。
-- **打鍵数・演奏時間の計測**: 履歴・リプレイからの推定に加え、キーボードや WinMM コントローラーの実測入力（RAW）をバックグラウンドで記録します。
+- **打鍵数・演奏時間の計測**: 履歴・リプレイからの推定に加え、キーボードや コントローラーの実測入力（RAW）をバックグラウンドで記録します。
 - **配信・外部連携**: OBS 用のローカル HTML、打鍵数・入力モニター用ブラウザソース、OBS シーン切り替え、Discord 投稿、スマホ向け LAN 閲覧サーバーを利用できます。
 - **多言語・テーマ**: ライト／ダークテーマと、日本語・英語・韓国語・簡体字中国語・広東語（香港）・スウェーデン語に対応しています。
 
 ## ダウンロードとセットアップ
+
+### macOS・Linux
+
+- macOS は Apple Silicon 用の `macOS-aarch64.app.zip` または Intel 用の `macOS-x86_64.app.zip` を展開し、`RhythStats.app` を「アプリケーション」に移します。アドホック署名で、Apple の公証は受けていません。画面取得には画面収録・アクセシビリティ・オートメーション、打鍵計測には入力監視の許可が必要です。
+- Linux x86_64 は `linux-x86_64.tar.gz` を展開して `./RhythStats/rhythstats` を実行します。Vulkan 対応ドライバーが必要です。X11 でウィンドウが黒い場合はドライバーを更新してください。仮想 X11 環境では Mesa 25.0.7 で表示を確認しています。Ubuntu 24.04 での依存パッケージ例を以下に示します。
+
+```sh
+sudo apt install libvulkan1 libx11-xcb1 libxkbcommon-x11-0 libwayland-client0 libfontconfig1 fonts-noto-core fonts-noto-cjk curl xdg-utils xclip wl-clipboard xdotool imagemagick tesseract-ocr tesseract-ocr-jpn python3-tk libxfixes3
+```
+
+Linux の画面取得と F6 は X11 用です。Wayland では画面取得・グローバルキー・最前面パネルに制約があります。打鍵計測には対象の `/dev/input/event*` の読み取り権限が必要です。OS や接続機器が変わった場合は入力を再登録してください。
+
+両 OS とも通常版のみです。ゲーム本体や外部ツールの各 OS での動作は保証されません。既存の `sdvx_helper.db` は直接読み込めます。外部の Windows 版ヘルパーを起動する場合は Wine が必要です。OCR は Tesseract（英語、KSM の日本語曲名には追加で日本語データ）、旧ログの読み込みは Python 3、選曲パネルは Python 3 と Tk を使用します。macOS ではこれらを別途インストールしてください。選曲連携ではプレイヤーまたはブリッジから一時ディレクトリの `oraja_helper.sock` に従来の JSON を 1 行ずつ送信します。ソケットの場所は `RHYTHSTATS_ORAJA_SOCKET` で変更できます。Windows の名前付きパイプとは直接接続できません。
+
+保存先は macOS では `~/Library/Application Support/RhythStats`、Linux では `$XDG_DATA_HOME/RhythStats`（既定は `~/.local/share/RhythStats`）です。`RHYTHSTATS_DATA_DIR` で変更できます。ゲームが自動検出されない場合は「設定」でフォルダーを指定してください。
+
+### Windows
 
 Releases から 64 ビット Windows 版（Windows 10 1903 以降 / Windows 11）をダウンロードし、書き込み可能なフォルダーに展開して `rhythstats.exe` を起動します。
 
@@ -75,7 +92,7 @@ Type は dan-calc が選んだ譜面傾向、Pattern はその傾向に付く詳
 
 ## ビルド
 
-Windows（MSVC）、Rust stable、Visual Studio C++ ビルドツール、Windows SDK が必要です。
+Rust stable を使用します。Windows では Visual Studio C++ ビルドツール（MSVC）と Windows SDK、macOS では Xcode とコマンドラインツールが必要です。Linux の開発用パッケージは [Release ワークフロー](.github/workflows/release.yml) を参照してください。手動実行では配布物を検証し、タグ `vX.Y.Z` の push 時にのみ 5 ファイルをまとめて下書きリリースに添付します。
 
 ```powershell
 cargo build --locked --release
