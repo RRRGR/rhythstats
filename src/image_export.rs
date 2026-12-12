@@ -1,9 +1,16 @@
-use anyhow::{bail, Context, Result};
+use anyhow::Result;
+#[cfg(windows)]
+use anyhow::{bail, Context};
 use serde::Serialize;
+#[cfg(windows)]
 use std::{
     io::Write,
     process::{Command, Stdio},
 };
+
+#[cfg(not(windows))]
+#[path = "image_export_unix.rs"]
+mod platform;
 
 #[derive(Serialize)]
 pub struct ImageRow {
@@ -59,8 +66,8 @@ pub struct ImageData {
     pub copy: bool,
 }
 
+#[cfg(windows)]
 pub fn export(data: ImageData) -> Result<bool> {
-    #[cfg(windows)]
     use std::os::windows::process::CommandExt;
     let mut command = Command::new("powershell.exe");
     command.args([
@@ -70,7 +77,6 @@ pub fn export(data: ImageData) -> Result<bool> {
         "-Command",
         include_str!("image_export.ps1"),
     ]);
-    #[cfg(windows)]
     command.creation_flags(0x08000000);
     let mut child = command
         .stdin(Stdio::piped())
@@ -85,4 +91,9 @@ pub fn export(data: ImageData) -> Result<bool> {
         bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim() == "ok")
+}
+
+#[cfg(not(windows))]
+pub fn export(data: ImageData) -> Result<bool> {
+    platform::export(data)
 }
