@@ -44,3 +44,7 @@ debug = 0
 
 [profile.release]
 strip = "debuginfo"
+
+# zed-async-tar uses xattr 0.2's set(), which references a removed Linux libc constant.
+[patch.crates-io]
+xattr = { path = "compat/xattr" }

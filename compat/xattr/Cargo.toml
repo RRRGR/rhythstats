@@ -1,0 +1,9 @@
+[package]
+name = "xattr"
+version = "0.2.3"
+edition = "2021"
+publish = false
+license-file = "../../LICENSE"
+
+[dependencies]
+xattr-current = { package = "xattr", version = "1" }
