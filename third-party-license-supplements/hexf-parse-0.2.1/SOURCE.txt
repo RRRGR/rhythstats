@@ -1,0 +1,1 @@
+CC0-1.0 as declared by hexf-parse 0.2.1. Text from Debian 12 /usr/share/common-licenses/CC0-1.0.

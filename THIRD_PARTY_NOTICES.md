@@ -10,7 +10,7 @@ The optional Windows bundle includes the unmodified contents of the
 [sdvx_helper v.2.0.7 release archive](https://github.com/dj-kata/sdvx_helper/releases/tag/v.2.0.7).
 The helper's Apache License 2.0 and its packaged dependency notices are included
 at `sdvx_helper/LICENSE` and `sdvx_helper/frozen_application_license.txt`.
-The following embedded assets are present in both RhythStats distributions.
+The following embedded assets are present in all RhythStats distributions.
 
 The PNG recognition templates and `data/sdvx/catalog.json` originate from
 [sdvx_helper](https://github.com/dj-kata/sdvx_helper), commit
@@ -67,9 +67,12 @@ publishers' terms apply to the retrieved material.
 The application uses third-party Rust crates listed in `Cargo.lock`, including
 transitive dependencies and platform-specific packages. Their licenses and
 copyright notices are separate from the RhythStats license. Release packages
-include a Windows-targeted inventory and available license and notice files in
+include a target-specific inventory and available license and notice files in
 `dependency-notices/`. The inventory includes packages used to build the app
-as well as packages whose code may appear in the binary.
+as well as packages whose code may appear in the binary. On macOS, these files
+are in `RhythStats.app/Contents/Resources/`. The local `compat/xattr` package
+is a RhythStats adapter for the current xattr crate. It contains no upstream
+xattr 0.2 source.
 
 - `crc-catalog 2.5.0` supplies the MIT and Apache-2.0 texts under `LICENSES/`.
   Both are included in `dependency-notices/`.

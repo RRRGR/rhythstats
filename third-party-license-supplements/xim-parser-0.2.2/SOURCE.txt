@@ -1,0 +1,1 @@
+Source: https://raw.githubusercontent.com/Riey/xim-rs/7300de35a111de2df1a694bf70454532a8419685/LICENSE

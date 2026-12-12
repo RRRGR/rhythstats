@@ -1,9 +1,9 @@
 param(
-    [Parameter(Mandatory = $true)] [string] $OutputDirectory
+    [Parameter(Mandatory = $true)] [string] $OutputDirectory,
+    [string] $Target = 'x86_64-pc-windows-msvc'
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-$target = 'x86_64-pc-windows-msvc'
 Push-Location $root
 try {
     $json = & cargo metadata --locked --format-version 1 --filter-platform $target
@@ -75,8 +75,21 @@ try {
             $files += Get-Item -LiteralPath (Join-Path $directory '../../../dan-calc/LICENSE-LEOBLACK')
         }
         if ($rootLicenses.Count -eq 0 -and $directoryLicenses.Count -eq 0 -and -not $package.license_file -and -not (Test-Path -LiteralPath $supplement -PathType Container)) {
-            $missing.Add("$name ($expression)")
-            $index.Add("No package-level license file was found in the downloaded crate. Obtain and review the applicable license and copyright notice before distribution.`n")
+            # These Unix crates declare an Apache-2.0 option in their published
+            # manifests but omit the license text from the package archive.
+            if ($name -in @(
+                'gpu-alloc-0.6.2', 'gpu-alloc-ash-0.7.1', 'gpu-alloc-types-0.3.1',
+                'naga-25.0.1', 'pathfinder_geometry-0.5.1', 'pathfinder_simd-0.5.6',
+                'spirv-0.3.0+sdk-1.3.268.0', 'zune-core-0.4.12', 'zune-jpeg-0.4.21',
+                'dispatch2-0.3.1', 'leak-0.1.2', 'leaky-cow-0.1.1',
+                'objc2-app-kit-0.3.2', 'objc2-core-foundation-0.3.2',
+                'objc2-metal-0.3.2', 'objc2-quartz-core-0.3.2'
+            ) -and $expression -match 'Apache-2.0') {
+                $index.Add('- Distribution uses the Apache-2.0 option. See the included ``../LICENSE``.')
+            } else {
+                $missing.Add("$name ($expression)")
+                $index.Add("No package-level license file was found in the downloaded crate. Obtain and review the applicable license and copyright notice before distribution.`n")
+            }
         }
         foreach ($file in $files) {
             $relative = [System.IO.Path]::GetRelativePath($directory, $file.FullName)

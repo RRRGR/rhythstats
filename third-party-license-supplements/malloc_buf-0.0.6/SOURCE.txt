@@ -1,0 +1,2 @@
+Source: https://raw.githubusercontent.com/SSheldon/malloc_buf/master/LICENSE
+Upstream repository license. No revision was recorded in the crate archive.

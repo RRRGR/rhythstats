@@ -1,0 +1,2 @@
+The published Cargo.toml lists Steven Sheldon as author and MIT as license. No separate license file was found in the published crate.
+MIT.txt contains the standard MIT terms with project attribution, not an upstream copyright statement.
