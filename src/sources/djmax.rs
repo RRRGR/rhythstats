@@ -10,6 +10,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[cfg(windows)]
 const OCR: &str = include_str!("djmax/ocr.ps1");
 
 #[derive(Default)]
@@ -99,9 +100,7 @@ impl Tracker {
 
     fn notice(&mut self, output: &mut Import, e: &anyhow::Error) {
         if !self.warned {
-            output
-                .notices
-                .push(format!("DJMAX Windows OCR unavailable: {e:#}"));
+            output.notices.push(format!("DJMAX OCR unavailable: {e:#}"));
             self.warned = true;
         }
     }
@@ -138,6 +137,7 @@ fn recognize(file: Option<&Path>, exe: &Path) -> Result<Option<Value>> {
     run_ocr(file, exe, false)
 }
 
+#[cfg(windows)]
 pub(super) fn recognize_text(file: &Path) -> Result<Option<Value>> {
     run_ocr(Some(file), Path::new(""), true)
 }
@@ -169,11 +169,13 @@ fn run_ocr(file: Option<&Path>, exe: &Path, text_only: bool) -> Result<Option<Va
         serde_json::from_slice(&output.stdout).context("reading Windows OCR result")?,
     ))
 }
-#[cfg(not(windows))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+include!("djmax/ocr_unix.rs");
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn recognize(_: Option<&Path>, _: &Path) -> Result<Option<Value>> {
     Ok(None)
 }
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub(super) fn recognize_text(_: &Path) -> Result<Option<Value>> {
     Ok(None)
 }

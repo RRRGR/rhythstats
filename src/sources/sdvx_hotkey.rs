@@ -71,7 +71,37 @@ fn key_down() -> bool {
     const VK_F6: i32 = 0x75;
     unsafe { GetAsyncKeyState(VK_F6) < 0 }
 }
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn key_down() -> bool {
+    use std::ffi::{c_char, c_int, c_ulong, c_void};
+    #[link(name = "X11")]
+    unsafe extern "C" {
+        fn XOpenDisplay(name: *const c_char) -> *mut c_void;
+        fn XCloseDisplay(display: *mut c_void) -> c_int;
+        fn XKeysymToKeycode(display: *mut c_void, keysym: c_ulong) -> u8;
+        fn XQueryKeymap(display: *mut c_void, keys: *mut c_char) -> c_int;
+    }
+    unsafe {
+        let display = XOpenDisplay(std::ptr::null());
+        if display.is_null() {
+            return false;
+        }
+        let code = XKeysymToKeycode(display, 0xffc3); // XK_F6
+        let mut keys = [0 as c_char; 32];
+        XQueryKeymap(display, keys.as_mut_ptr());
+        XCloseDisplay(display);
+        code != 0 && (keys[code as usize / 8] as u8 & (1 << (code % 8))) != 0
+    }
+}
+#[cfg(target_os = "macos")]
+fn key_down() -> bool {
+    #[link(name = "CoreGraphics", kind = "framework")]
+    unsafe extern "C" {
+        fn CGEventSourceKeyState(state: u32, key: u16) -> bool;
+    }
+    unsafe { CGEventSourceKeyState(0, 97) } // combined session, F6
+}
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn key_down() -> bool {
     false
 }

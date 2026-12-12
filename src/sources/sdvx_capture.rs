@@ -449,7 +449,9 @@ pub(crate) fn capture(exe: &Path, target: &Path) -> Result<bool> {
         Ok(true)
     }
 }
-#[cfg(not(windows))]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+include!("sdvx_capture_unix.rs");
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub(crate) fn capture(_: &Path, _: &Path) -> Result<bool> {
     Ok(false)
 }
