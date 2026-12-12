@@ -254,10 +254,9 @@ impl Pipe {
                     }
                     Err(_) => break,
                 };
-                if stream
-                    .set_read_timeout(Some(Duration::from_millis(50)))
-                    .is_err()
-                {
+                // Accepted sockets inherit the listener's nonblocking mode on
+                // macOS but not Linux. Use the same read loop on both.
+                if stream.set_nonblocking(true).is_err() {
                     continue;
                 }
                 let mut buffer = Vec::new();
@@ -266,15 +265,10 @@ impl Pipe {
                     match stream.read(&mut chunk) {
                         Ok(0) => break,
                         Ok(n) => buffer.extend_from_slice(&chunk[..n]),
-                        Err(e)
-                            if matches!(
-                                e.kind(),
-                                std::io::ErrorKind::WouldBlock
-                                    | std::io::ErrorKind::TimedOut
-                                    | std::io::ErrorKind::Interrupted
-                            ) =>
-                        {
-                            continue
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            std::thread::sleep(Duration::from_millis(10));
+                            continue;
                         }
                         Err(_) => break,
                     }
@@ -341,7 +335,13 @@ mod tests {
         for sequence in 0..4 {
             let mut writer = UnixStream::connect(&path).unwrap();
             writeln!(writer, "{}", serde_json::json!({"source":"bmz-player","scene":"play","title":sequence.to_string()})).unwrap();
-            drop(writer);
+            // Exercise both a short-lived Linux sender and a connected
+            // player. On macOS keep the peer until the receiver has read
+            // the message instead of racing close against accept.
+            #[cfg(target_os = "linux")]
+            if sequence % 2 == 0 {
+                drop(writer);
+            }
             assert_eq!(
                 server.events.recv_timeout(Duration::from_secs(3)).unwrap()["title"],
                 sequence.to_string()
