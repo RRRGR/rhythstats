@@ -331,7 +331,24 @@ fn replace_file(from: &std::path::Path, to: &std::path::Path) -> std::io::Result
 
 #[cfg(target_os = "linux")]
 fn capture(service: LiveInput, path: std::path::PathBuf) {
-    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+    use std::{
+        io::Read,
+        os::{fd::AsRawFd, unix::fs::OpenOptionsExt},
+    };
+
+    extern "C" {
+        fn ioctl(fd: i32, request: usize, ...) -> i32;
+    }
+    #[repr(C)]
+    #[derive(Default)]
+    struct AbsInfo {
+        value: i32,
+        minimum: i32,
+        maximum: i32,
+        fuzz: i32,
+        flat: i32,
+        resolution: i32,
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -346,6 +363,7 @@ fn capture(service: LiveInput, path: std::path::PathBuf) {
         id: u32,
         file: fs::File,
         axes: [Option<i32>; 6],
+        thresholds: [i64; 6],
     }
     let mut devices: Vec<Device> = Vec::new();
     let mut last_probe = Instant::now() - Duration::from_secs(3);
@@ -385,6 +403,7 @@ fn capture(service: LiveInput, path: std::path::PathBuf) {
                             id,
                             file,
                             axes: [None; 6],
+                            thresholds: [0; 6],
                         });
                     }
                 }
@@ -434,9 +453,19 @@ fn capture(service: LiveInput, path: std::path::PathBuf) {
                     service.transition(binding, event.value != 0);
                 } else if event.kind == 3 && event.code < 6 {
                     let axis = event.code as usize;
+                    if device.thresholds[axis] == 0 {
+                        let mut info = AbsInfo::default();
+                        let request = 0x80184540usize + axis;
+                        device.thresholds[axis] =
+                            if unsafe { ioctl(device.file.as_raw_fd(), request, &mut info) } == 0 {
+                                ((i64::from(info.maximum) - i64::from(info.minimum)) / 128).max(1)
+                            } else {
+                                512
+                            };
+                    }
                     if let Some(previous) = device.axes[axis] {
                         let delta = i64::from(event.value) - i64::from(previous);
-                        if delta.abs() >= 512 {
+                        if delta.abs() >= device.thresholds[axis] {
                             let binding = Binding::ControllerAxis {
                                 device: device.id,
                                 axis: axis as u8,
@@ -444,9 +473,11 @@ fn capture(service: LiveInput, path: std::path::PathBuf) {
                             };
                             service.transition(binding.clone(), true);
                             held_axes.push((binding, Instant::now()));
+                            device.axes[axis] = Some(event.value);
                         }
+                    } else {
+                        device.axes[axis] = Some(event.value);
                     }
-                    device.axes[axis] = Some(event.value);
                 }
             });
             held_axes.retain(|(binding, time)| {
@@ -471,11 +502,153 @@ fn capture(service: LiveInput, path: std::path::PathBuf) {
 
 #[cfg(target_os = "macos")]
 fn capture(service: LiveInput, path: std::path::PathBuf) {
+    use std::{collections::HashMap, ffi::c_void, ptr};
     #[link(name = "CoreGraphics", kind = "framework")]
     extern "C" {
         fn CGEventSourceKeyState(state: u32, key: u16) -> bool;
         fn CGPreflightListenEventAccess() -> bool;
         fn CGRequestListenEventAccess() -> bool;
+    }
+    #[link(name = "IOKit", kind = "framework")]
+    extern "C" {
+        fn IOHIDManagerCreate(allocator: *const c_void, options: u32) -> *mut c_void;
+        fn IOHIDManagerSetDeviceMatching(manager: *mut c_void, matching: *const c_void);
+        fn IOHIDManagerRegisterInputValueCallback(
+            manager: *mut c_void,
+            callback: extern "C" fn(*mut c_void, i32, *mut c_void, *mut c_void),
+            context: *mut c_void,
+        );
+        fn IOHIDManagerScheduleWithRunLoop(
+            manager: *mut c_void,
+            run_loop: *mut c_void,
+            mode: *const c_void,
+        );
+        fn IOHIDManagerOpen(manager: *mut c_void, options: u32) -> i32;
+        fn IOHIDManagerClose(manager: *mut c_void, options: u32) -> i32;
+        fn IOHIDValueGetElement(value: *mut c_void) -> *mut c_void;
+        fn IOHIDValueGetIntegerValue(value: *mut c_void) -> isize;
+        fn IOHIDElementGetDevice(element: *mut c_void) -> *mut c_void;
+        fn IOHIDElementGetUsagePage(element: *mut c_void) -> u32;
+        fn IOHIDElementGetUsage(element: *mut c_void) -> u32;
+        fn IOHIDElementGetLogicalMin(element: *mut c_void) -> isize;
+        fn IOHIDElementGetLogicalMax(element: *mut c_void) -> isize;
+        fn IOHIDDeviceGetProperty(device: *mut c_void, key: *const c_void) -> *const c_void;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        static kCFRunLoopDefaultMode: *const c_void;
+        fn CFRunLoopGetCurrent() -> *mut c_void;
+        fn CFRunLoopRunInMode(mode: *const c_void, seconds: f64, return_after_source: bool) -> i32;
+        fn CFRelease(object: *const c_void);
+        fn CFStringCreateWithCString(
+            allocator: *const c_void,
+            text: *const i8,
+            encoding: u32,
+        ) -> *const c_void;
+        fn CFNumberGetValue(number: *const c_void, kind: i32, value: *mut c_void) -> bool;
+    }
+    struct HidState {
+        service: LiveInput,
+        devices: HashMap<usize, u32>,
+        axes: HashMap<(u32, u8), isize>,
+        held_axes: Vec<(Binding, Instant)>,
+    }
+    extern "C" fn input(context: *mut c_void, result: i32, _: *mut c_void, value: *mut c_void) {
+        if result != 0 || context.is_null() || value.is_null() {
+            return;
+        }
+        let state = unsafe { &mut *(context as *mut HidState) };
+        if !state.service.0.lock().unwrap().saved.enabled {
+            return;
+        }
+        let element = unsafe { IOHIDValueGetElement(value) };
+        if element.is_null() {
+            return;
+        }
+        let page = unsafe { IOHIDElementGetUsagePage(element) };
+        let usage = unsafe { IOHIDElementGetUsage(element) };
+        if !(page == 9 && (1..=256).contains(&usage) || page == 1 && (0x30..=0x35).contains(&usage))
+        {
+            return;
+        }
+        let device = unsafe { IOHIDElementGetDevice(element) };
+        if device.is_null() {
+            return;
+        }
+        let property = |name: &[u8]| -> Option<i32> {
+            let key =
+                unsafe { CFStringCreateWithCString(ptr::null(), name.as_ptr().cast(), 0x08000100) };
+            if key.is_null() {
+                return None;
+            }
+            let number = unsafe { IOHIDDeviceGetProperty(device, key) };
+            let mut value = 0i32;
+            let ok = !number.is_null()
+                && unsafe { CFNumberGetValue(number, 3, (&mut value as *mut i32).cast()) };
+            unsafe {
+                CFRelease(key);
+            }
+            ok.then_some(value)
+        };
+        if property(b"PrimaryUsagePage\0") != Some(1)
+            || !matches!(property(b"PrimaryUsage\0"), Some(4 | 5 | 8))
+        {
+            return;
+        }
+        let device = device as usize;
+        let next = state.devices.len() as u32;
+        let id = *state.devices.entry(device).or_insert(next);
+        let current = unsafe { IOHIDValueGetIntegerValue(value) };
+        if page == 9 {
+            state.service.transition(
+                Binding::Controller {
+                    device: id,
+                    button: (usage - 1) as u8,
+                },
+                current != 0,
+            );
+        } else {
+            let axis = (usage - 0x30) as u8;
+            let range = unsafe { IOHIDElementGetLogicalMax(element) }
+                .saturating_sub(unsafe { IOHIDElementGetLogicalMin(element) });
+            if let Some(previous) = state.axes.get(&(id, axis)).copied() {
+                let delta = (current as i64) - (previous as i64);
+                if delta.unsigned_abs() >= (range.max(1) as u64 / 128).max(1) {
+                    let binding = Binding::ControllerAxis {
+                        device: id,
+                        axis,
+                        positive: delta > 0,
+                    };
+                    state.service.transition(binding.clone(), true);
+                    state.held_axes.push((binding, Instant::now()));
+                    state.axes.insert((id, axis), current);
+                }
+            } else {
+                state.axes.insert((id, axis), current);
+            }
+        }
+    }
+    let mut hid = HidState {
+        service: service.clone(),
+        devices: HashMap::new(),
+        axes: HashMap::new(),
+        held_axes: Vec::new(),
+    };
+    let manager = unsafe { IOHIDManagerCreate(ptr::null(), 0) };
+    if !manager.is_null() {
+        unsafe {
+            IOHIDManagerSetDeviceMatching(manager, ptr::null());
+            IOHIDManagerRegisterInputValueCallback(
+                manager,
+                input,
+                (&mut hid as *mut HidState).cast(),
+            );
+            IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetCurrent(), kCFRunLoopDefaultMode);
+            if IOHIDManagerOpen(manager, 0) != 0 {
+                service.0.lock().unwrap().error =
+                    Some("Could not open controller input devices".into());
+            }
+        }
     }
     let mut previous = [false; 128];
     let mut last_save = Instant::now();
@@ -490,6 +663,19 @@ fn capture(service: LiveInput, path: std::path::PathBuf) {
         if stopped {
             save(&service, &path);
             break;
+        }
+        if !manager.is_null() {
+            unsafe {
+                CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, false);
+            }
+            hid.held_axes.retain(|(binding, time)| {
+                if time.elapsed() >= Duration::from_millis(100) {
+                    service.transition(binding.clone(), false);
+                    false
+                } else {
+                    true
+                }
+            });
         }
         if enabled && !was_enabled && !unsafe { CGPreflightListenEventAccess() } {
             unsafe { CGRequestListenEventAccess() };
@@ -529,6 +715,12 @@ fn capture(service: LiveInput, path: std::path::PathBuf) {
             last_save = Instant::now();
         }
         thread::sleep(Duration::from_millis(10));
+    }
+    if !manager.is_null() {
+        unsafe {
+            IOHIDManagerClose(manager, 0);
+            CFRelease(manager);
+        }
     }
 }
 
