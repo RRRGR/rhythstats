@@ -94,8 +94,15 @@ impl Drop for InputOverlay {
 }
 
 fn read_request(stream: &mut TcpStream) -> Option<Vec<u8>> {
+    read_request_with_timeout(stream, Duration::from_millis(200))
+}
+
+pub(crate) fn read_request_with_timeout(
+    stream: &mut TcpStream,
+    timeout: Duration,
+) -> Option<Vec<u8>> {
     const LIMIT: usize = 8192;
-    let deadline = Instant::now() + Duration::from_millis(200);
+    let deadline = Instant::now() + timeout;
     let mut request = Vec::new();
     let mut chunk = [0; 1024];
     loop {

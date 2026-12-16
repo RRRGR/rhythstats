@@ -89,7 +89,7 @@ struct Saved {
     daily: BTreeMap<NaiveDate, BTreeMap<String, u64>>,
     totals: BTreeMap<String, u64>,
 }
-fn acquire_storage(path: &std::path::Path) -> std::io::Result<fs::File> {
+pub(crate) fn acquire_storage(path: &std::path::Path) -> std::io::Result<fs::File> {
     #[cfg(windows)]
     use std::os::windows::fs::OpenOptionsExt;
     if let Some(parent) = path.parent() {
@@ -232,6 +232,17 @@ impl LiveInput {
             error: s.error.clone(),
         }
     }
+    #[cfg(target_os = "linux")]
+    fn release_controller(&self, id: u32) {
+        self.0.lock().unwrap().down.retain(|binding| {
+            !matches!(
+                binding,
+                Binding::Controller { device, .. } | Binding::ControllerAxis { device, .. }
+                    if *device == id
+            )
+        });
+    }
+
     fn transition(&self, binding: Binding, pressed: bool) {
         let mut s = self.0.lock().unwrap();
         if !s.saved.enabled || s.stopped {
@@ -434,7 +445,13 @@ fn capture(service: LiveInput, path: std::path::PathBuf) {
                     Ok(n) if n == bytes.len() => {}
                     Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    _ => return false,
+                    _ => {
+                        service.release_controller(device.id);
+                        held_axes.retain(|(binding, _)| {
+                            !matches!(binding, Binding::ControllerAxis { device: id, .. } if *id == device.id)
+                        });
+                        return false;
+                    }
                 }
                 if event.kind == 1 && event.value != 2 {
                     let binding = if event.code < 0x100 {
@@ -472,6 +489,7 @@ fn capture(service: LiveInput, path: std::path::PathBuf) {
                                 positive: delta > 0,
                             };
                             service.transition(binding.clone(), true);
+                            held_axes.retain(|(held, _)| held != &binding);
                             held_axes.push((binding, Instant::now()));
                             device.axes[axis] = Some(event.value);
                         }
@@ -620,6 +638,7 @@ fn capture(service: LiveInput, path: std::path::PathBuf) {
                         positive: delta > 0,
                     };
                     state.service.transition(binding.clone(), true);
+                    state.held_axes.retain(|(held, _)| held != &binding);
                     state.held_axes.push((binding, Instant::now()));
                     state.axes.insert((id, axis), current);
                 }
@@ -1168,6 +1187,20 @@ mod tests {
             extended: false,
         }
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn disconnected_controller_releases_held_buttons() {
+        let input = service();
+        let button = Binding::Controller { device: 3, button: 1 };
+        input.learn("button".into());
+        input.transition(button.clone(), true);
+        assert!(input.snapshot().held["button"]);
+        input.release_controller(3);
+        assert!(!input.snapshot().held["button"]);
+        input.transition(button, true);
+        assert_eq!(input.count_on(crate::model::today()), 1);
+    }
+
     #[test]
     fn learns_and_counts_only_new_presses() {
         let input = service();

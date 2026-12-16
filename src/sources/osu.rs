@@ -151,7 +151,9 @@ fn maps(bytes: &[u8]) -> Result<(HashMap<&str, Beatmap<'_>>, &str)> {
     r.bytes(13)?;
     let player = r.string()?;
     let count = r.count()?;
-    let mut result = HashMap::with_capacity(count);
+    let mut result = HashMap::new();
+    // A malformed count must not trigger a huge allocation before parsing.
+    result.try_reserve(count.min(100_000))?;
     for _ in 0..count {
         if version < 20191106 {
             r.bytes(4)?;
@@ -249,6 +251,7 @@ fn scores(
     r.int()?;
     let charts = r.count()?;
     let mut plays = Vec::new();
+    let mut inferred_player: Option<&str> = None;
     for _ in 0..charts {
         let chart = r.string()?;
         let count = r.count()?;
@@ -287,6 +290,14 @@ fn scores(
             }
             if mods & ((1 << 11) | (1 << 12)) != 0 {
                 continue;
+            }
+            if player.is_empty() {
+                if name.is_empty()
+                    || inferred_player.is_some_and(|prior| !prior.eq_ignore_ascii_case(name))
+                {
+                    bail!("Cannot determine osu! player: restore osu!.db before importing scores");
+                }
+                inferred_player = Some(name);
             }
             let hash = if md5.is_empty() { chart } else { md5 };
             let stats = ticks

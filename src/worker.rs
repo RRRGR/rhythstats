@@ -156,7 +156,11 @@ fn read_source(
             running && config.djmax_capture,
         ),
         Source::Rizu => rizu::read(&config.rizu),
-        Source::Etterna => etterna::read(&config.etterna, &config.etterna_profile),
+        Source::Etterna => etterna::read(
+            &config.etterna,
+            &config.etterna_profile,
+            config.etterna_local_time,
+        ),
         Source::Sdvx if config.sdvx_mode == SdvxMode::Helper => sdvx::read(&config.sdvx_path),
         Source::Sdvx => Ok(Import::default()),
     }
@@ -362,17 +366,18 @@ fn import_source(
             }
         }
     }
-    let import = read(force)?;
+    let mut import = read(force)?;
     if matches!(source, Source::Djmax | Source::Sdvx)
         && import.plays.is_empty()
         && import.charts.is_empty()
     {
         return Ok((false, import.notices));
     }
-    let stable = before.filter(|stamp| {
-        !import.incomplete
-            && crate::sources::fingerprint::source(config, source).as_ref() == Some(stamp)
-    });
+    let after = crate::sources::fingerprint::source(config, source);
+    if before.is_some() && before != after {
+        import.incomplete = true;
+    }
+    let stable = before.filter(|stamp| !import.incomplete && after.as_ref() == Some(stamp));
     let changed = store.merge_checked(
         &source_scope,
         source,
@@ -397,6 +402,8 @@ fn changed_record_scopes(current: &Config, updated: &Config) -> BTreeSet<Source>
         .filter(|&source| {
             scope(current, source) != scope(updated, source)
                 || (source == Source::Sdvx && capture_scope(current) != capture_scope(updated))
+                || (source == Source::Etterna
+                    && current.etterna_local_time != updated.etterna_local_time)
         })
         .collect()
 }
@@ -508,7 +515,8 @@ fn run(
         }
         let running = process_sources(&mut system, &config);
         for source in previous.difference(&running) {
-            pending_review.insert(*source, 3);
+            // A successful read may precede the game's final write.
+            pending_review.insert(*source, 6);
         }
         let oraja_changed = oraja_watch.change(&config);
         if let Some(source) = oraja_changed {
@@ -576,7 +584,7 @@ fn run(
             });
             if let Some(remaining) = pending_review.get_mut(&source) {
                 *remaining -= 1;
-                if result.is_ok() || *remaining == 0 {
+                if *remaining == 0 {
                     pending_review.remove(&source);
                     review = true;
                 }
@@ -584,6 +592,9 @@ fn run(
             let state = data.status.entry(source).or_default();
             match result {
                 Ok(notices) => {
+                    if source == Source::Djmax {
+                        tracker.acknowledge();
+                    }
                     changed |= state.error.is_some();
                     state.error = None;
                     if source != Source::Djmax || !notices.is_empty() {
@@ -626,6 +637,7 @@ fn run(
                 if !import.plays.is_empty() {
                     reload |= store.merge(&capture_scope, Source::Sdvx, &import, now, false)?;
                 }
+                sdvx_tracker.acknowledge();
                 Ok(import.notices)
             });
             let state = data.status.entry(Source::Sdvx).or_default();
@@ -651,7 +663,7 @@ fn run(
         if reload {
             load_saved(&store, &config, &mut data)?;
         }
-        if config.sdvx_mode == SdvxMode::Capture {
+        if config.sdvx_mode == SdvxMode::Capture && !sdvx_tracker.has_pending() {
             stream.get_or_insert_with(Default::default).update(
                 sdvx_tracker.stage.as_deref(),
                 sdvx_tracker.now_playing.as_deref(),

@@ -3,7 +3,8 @@ use crate::{
     model::{japan_time, today, Kind, Play, Source},
     sdvx_reports,
 };
-use anyhow::{Context, Result};
+use anyhow::{ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine};
 use std::{
     io::{Read, Write},
     net::{TcpListener, TcpStream},
@@ -52,13 +53,15 @@ impl Mobile {
             self.shutdown();
             let listener =
                 TcpListener::bind(bind).with_context(|| format!("mobile viewer bind {bind}"))?;
+            let loopback = listener.local_addr()?.ip().is_loopback();
+            let authorization = mobile_authorization(loopback, std::env::var("RHYTHSTATS_MOBILE_TOKEN").ok().as_deref())?;
             listener.set_nonblocking(true)?;
             let stop = Arc::new(AtomicBool::new(false));
             let (done, snapshot) = (stop.clone(), self.snapshot.clone());
             self.thread = Some(thread::spawn(move || {
                 while !done.load(Ordering::Relaxed) {
                     match listener.accept() {
-                        Ok((stream, _)) => serve(stream, &snapshot),
+                        Ok((stream, _)) => serve(stream, &snapshot, authorization.as_deref()),
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             thread::sleep(Duration::from_millis(50))
                         }
@@ -183,7 +186,7 @@ fn read_image(path: &Path) -> Option<(&'static str, Vec<u8>)> {
         use std::os::windows::fs::OpenOptionsExt;
         options.custom_flags(0x00200000);
     }
-    let mut file = options.open(path).ok()?;
+    let file = options.open(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > 20_000_000 {
         return None;
@@ -196,17 +199,43 @@ fn read_image(path: &Path) -> Option<(&'static str, Vec<u8>)> {
         }
     }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
+    file.take(20_000_001).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 20_000_000 {
+        return None;
+    }
     Some((content_type, bytes))
 }
-fn serve(mut stream: TcpStream, snapshot: &RwLock<Snapshot>) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+fn mobile_authorization(loopback: bool, token: Option<&str>) -> Result<Option<String>> {
+    match token.filter(|token| !token.is_empty()) {
+        Some(token) => {
+            ensure!(token.len() >= 16, "RHYTHSTATS_MOBILE_TOKEN must be at least 16 bytes");
+            Ok(Some(format!("Basic {}", STANDARD.encode(format!("rhythstats:{token}")))))
+        }
+        None if loopback => Ok(None),
+        None => anyhow::bail!("LAN mobile viewer requires RHYTHSTATS_MOBILE_TOKEN"),
+    }
+}
+
+fn serve(mut stream: TcpStream, snapshot: &RwLock<Snapshot>, authorization: Option<&str>) {
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    let mut buf = [0u8; 4096];
-    let Ok(n) = stream.read(&mut buf) else {
+    let Some(request) =
+        crate::input_overlay::read_request_with_timeout(&mut stream, Duration::from_secs(2))
+    else {
         return;
     };
-    let req = String::from_utf8_lossy(&buf[..n]);
+    let req = String::from_utf8_lossy(&request);
+    if let Some(expected) = authorization {
+        let authorized = req
+            .lines()
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+            .filter_map(|line| line.split_once(':'))
+            .any(|(name, value)| name.eq_ignore_ascii_case("authorization") && value.trim() == expected);
+        if !authorized {
+            let _ = stream.write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"RhythStats\"\r\nContent-Length: 0\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n");
+            return;
+        }
+    }
     let mut parts = req.lines().next().unwrap_or("").split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
@@ -328,6 +357,39 @@ mod tests {
         assert_eq!(escape("<script>&\"'"), "&lt;script&gt;&amp;&quot;&#39;");
     }
     #[test]
+    fn lan_requires_token_and_rejects_unauthenticated_requests() {
+        assert!(mobile_authorization(false, None).is_err());
+        assert!(mobile_authorization(false, Some("short")).is_err());
+        assert!(mobile_authorization(true, None).unwrap().is_none());
+        let authorization = mobile_authorization(false, Some("long-test-token-123")).unwrap().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let expected = authorization.clone();
+        let server = thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                serve(
+                    stream,
+                    &RwLock::new(Snapshot { page: "private".into(), images: vec![] }),
+                    Some(&expected),
+                );
+            }
+        });
+        for (header, status) in [
+            (String::new(), "401 Unauthorized"),
+            (format!("Authorization: {authorization}\r\n"), "200 OK"),
+        ] {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            write!(stream, "GET / HTTP/1.1\r\n{header}\r\n").unwrap();
+            let mut response = String::new();
+            stream.read_to_string(&mut response).unwrap();
+            assert!(response.contains(status));
+            assert_eq!(response.contains("private"), status == "200 OK");
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
     fn http_is_read_only_and_rejects_paths() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -340,6 +402,7 @@ mod tests {
                         page: "ok".into(),
                         images: vec![],
                     }),
+                    None,
                 );
             }
         });
@@ -349,7 +412,10 @@ mod tests {
             ("GET /image/../x HTTP/1.1\r\n\r\n", "404 Not Found"),
         ] {
             let mut s = TcpStream::connect(addr).unwrap();
-            s.write_all(req.as_bytes()).unwrap();
+            let (first, rest) = req.as_bytes().split_at(2);
+            s.write_all(first).unwrap();
+            thread::sleep(Duration::from_millis(20));
+            s.write_all(rest).unwrap();
             let mut r = String::new();
             s.read_to_string(&mut r).unwrap();
             assert!(r.contains(status));

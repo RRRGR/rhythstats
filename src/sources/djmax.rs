@@ -1,6 +1,7 @@
 //! Local-only DJMAX result recognition. Windows' built-in OCR runs in a child
 //! PowerShell process; it never uploads the captured image.
 use crate::model::{Import, Kind, Lamp, Play, Source};
+use crate::process::CommandTimeout;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::{
@@ -16,6 +17,8 @@ const OCR: &str = include_str!("djmax/ocr.ps1");
 #[derive(Default)]
 pub struct Tracker {
     seen_files: HashSet<PathBuf>,
+    cursor: usize,
+    pending_records: Vec<Play>,
     in_result: bool,
     absent_polls: u8,
     sequence: u64,
@@ -24,7 +27,17 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    pub(crate) fn acknowledge(&mut self) {
+        self.pending_records.clear();
+    }
+
     pub fn scan(&mut self, game_dir: &Path, screenshots: &Path, running: bool) -> Result<Import> {
+        if !self.pending_records.is_empty() {
+            return Ok(Import {
+                plays: self.pending_records.clone(),
+                ..Import::default()
+            });
+        }
         let mut output = Import::default();
         if running {
             match recognize(None, &game_dir.join("DJMAX RESPECT V.exe")) {
@@ -71,10 +84,12 @@ impl Tracker {
                 })
                 .collect();
             files.sort();
-            if let Some(path) = files.into_iter().next() {
-                self.seen_files.insert(path.clone());
+            if !files.is_empty() {
+                let path = files[self.cursor % files.len()].clone();
+                self.cursor = self.cursor.wrapping_add(1);
                 match recognize(Some(&path), &game_dir.join("DJMAX RESPECT V.exe")) {
                     Ok(Some(data)) => {
+                        self.seen_files.insert(path.clone());
                         if let Some(mut play) = parse(&data) {
                             play.id = format!(
                                 "screenshot-{:016x}",
@@ -95,6 +110,7 @@ impl Tracker {
                 }
             }
         }
+        self.pending_records.clone_from(&output.plays);
         Ok(output)
     }
 
@@ -157,7 +173,7 @@ fn run_ocr(file: Option<&Path>, exe: &Path, text_only: bool) -> Result<Option<Va
             if text_only { "1" } else { "0" },
         )
         .creation_flags(0x08000000)
-        .output()
+        .output_with_timeout(std::time::Duration::from_secs(15))
         .context("starting Windows OCR")?;
     if !output.status.success() {
         anyhow::bail!("{}", String::from_utf8_lossy(&output.stderr).trim());
@@ -393,6 +409,20 @@ mod tests {
             {"text":"100.00 %","x":0.467,"y":0.565},
             {"text":"IOOOOOO","x":0.4,"y":0.665}
         ]})
+    }
+
+    #[test]
+    fn pending_records_are_retried_until_acknowledged() {
+        let play = parse(&fixture()).unwrap();
+        let mut tracker = Tracker {
+            pending_records: vec![play.clone()],
+            ..Tracker::default()
+        };
+        let result = tracker.scan(Path::new(""), Path::new(""), false).unwrap();
+        assert_eq!(result.plays[0].id, play.id);
+        assert_eq!(tracker.pending_records.len(), 1);
+        tracker.acknowledge();
+        assert!(tracker.pending_records.is_empty());
     }
 
     #[test]

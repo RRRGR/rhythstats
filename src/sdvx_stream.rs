@@ -51,6 +51,7 @@ pub struct Stream {
         Arc<[Play]>,
         chrono::NaiveDate,
         PathBuf,
+        bool,
     )>,
 }
 
@@ -77,12 +78,13 @@ impl Stream {
     ) {
         let day = today();
         if result.is_none()
-            && self.previous.as_ref().is_some_and(|(s, t, p, d, dir)| {
+            && self.previous.as_ref().is_some_and(|(s, t, p, d, dir, theme)| {
                 s.as_deref() == stage
                     && t.as_deref() == title
                     && Arc::ptr_eq(p, plays)
                     && *d == day
                     && dir == screenshots
+                    && *theme == light_theme
             })
         {
             return;
@@ -95,6 +97,7 @@ impl Stream {
             plays.clone(),
             day,
             screenshots.to_owned(),
+            light_theme,
         ));
         let _ = self.sender.send(Frame {
             light_theme,
@@ -141,6 +144,7 @@ fn run(receiver: mpsc::Receiver<Frame>) {
                 continue;
             }
             Err(e) => {
+                let _ = mobile.update("", &frame.plays, None, None);
                 log_error(&dir, &e.into());
                 continue;
             }

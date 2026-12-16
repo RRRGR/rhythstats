@@ -368,6 +368,7 @@ pub struct Config {
     pub rizu: PathBuf,
     pub etterna: PathBuf,
     pub etterna_profile: String,
+    pub etterna_local_time: bool,
     pub sdvx_mode: SdvxMode,
     pub sdvx_path: PathBuf,
     pub sdvx_exe: PathBuf,
@@ -433,6 +434,7 @@ impl Default for Config {
             rizu: PathBuf::new(),
             etterna: PathBuf::new(),
             etterna_profile: "00000000".into(),
+            etterna_local_time: false,
             sdvx_mode: if bundled {
                 SdvxMode::Helper
             } else {

@@ -53,7 +53,7 @@ pub fn cache_path(root: &Path) -> PathBuf {
     root.join("Cache").join("cache.db")
 }
 
-pub fn read(root: &Path, profile: &str) -> Result<Import> {
+pub fn read(root: &Path, profile: &str, local_time: bool) -> Result<Import> {
     if root.as_os_str().is_empty() {
         return Ok(Import::default());
     }
@@ -65,16 +65,30 @@ pub fn read(root: &Path, profile: &str) -> Result<Import> {
     } else {
         gzip
     };
-    let mut bytes = fs::read(&path).with_context(|| format!("読み込み: {}", path.display()))?;
+    const MAX_PROFILE_BYTES: u64 = 256 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    fs::File::open(&path)
+        .with_context(|| format!("読み込み: {}", path.display()))?
+        .take(MAX_PROFILE_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() as u64 <= MAX_PROFILE_BYTES,
+        "Etterna profile is too large"
+    );
     if bytes.starts_with(&[0x1f, 0x8b]) {
         let mut decoded = Vec::new();
         GzDecoder::new(bytes.as_slice())
+            .take(MAX_PROFILE_BYTES + 1)
             .read_to_end(&mut decoded)
             .with_context(|| format!("読み込み: {}", path.display()))?;
+        ensure!(
+            decoded.len() as u64 <= MAX_PROFILE_BYTES,
+            "Etterna profile is too large"
+        );
         bytes = decoded;
     }
     let metadata = read_metadata(&cache_path(root)).unwrap_or_default();
-    let mut import = parse_scores(&decode_xml(&bytes), &metadata)
+    let mut import = parse_scores(&decode_xml(&bytes), &metadata, local_time)
         .with_context(|| format!("読み込み: {}", path.display()))?;
     import.notices.push(
         "Etterna のローカルプロフィールを読み込みます。精度は保存された J4 換算値を優先します。"
@@ -138,9 +152,16 @@ fn text<'a, 'input: 'a>(node: Node<'a, 'input>, name: &str) -> Option<&'a str> {
     node.children().find(|node| node.has_tag_name(name))?.text()
 }
 
-fn timestamp(value: &str) -> Option<i64> {
+fn timestamp(value: &str, local_time: bool) -> Option<i64> {
     let local = NaiveDateTime::parse_from_str(value, "%Y-%m-%d %H:%M:%S").ok()?;
-    // Etterna stores local wall time without an offset. RhythStats uses JST.
+    // Preserve the original JST interpretation by default. In local-time mode
+    // use the host's historical DST rules rather than today's UTC offset.
+    if local_time {
+        return chrono::Local
+            .from_local_datetime(&local)
+            .single()
+            .map(|at| at.timestamp());
+    }
     FixedOffset::east_opt(9 * 3600)?
         .from_local_datetime(&local)
         .single()
@@ -170,7 +191,11 @@ fn finite_number(value: Option<&str>) -> Option<f64> {
     value?.parse::<f64>().ok().filter(|value| value.is_finite())
 }
 
-fn parse_scores(xml: &str, metadata: &HashMap<String, Metadata>) -> Result<Import> {
+fn parse_scores(
+    xml: &str,
+    metadata: &HashMap<String, Metadata>,
+    local_time: bool,
+) -> Result<Import> {
     let document = Document::parse(xml)?;
     let root = document.root_element();
     ensure!(
@@ -258,7 +283,7 @@ fn parse_scores(xml: &str, metadata: &HashMap<String, Metadata>) -> Result<Impor
                     estimated_seconds: None,
                     bmz_rule: None,
                     bmz_input: None,
-                    at: text(score, "DateTime").and_then(timestamp),
+                    at: text(score, "DateTime").and_then(|value| timestamp(value, local_time)),
                     score: None,
                     exscore: None,
                     max_score: None,
@@ -277,6 +302,17 @@ fn parse_scores(xml: &str, metadata: &HashMap<String, Metadata>) -> Result<Impor
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn etterna_timestamps_keep_jst_default_and_offer_local_time() {
+        let wall = "2026-01-15 21:00:00";
+        let naive = NaiveDateTime::parse_from_str(wall, "%Y-%m-%d %H:%M:%S").unwrap();
+        assert_eq!(timestamp(wall, false), Some(naive.and_utc().timestamp() - 9 * 3600));
+        assert_eq!(
+            timestamp(wall, true),
+            chrono::Local.from_local_datetime(&naive).single().map(|time| time.timestamp())
+        );
+    }
 
     #[test]
     fn imports_saved_scores_by_rate_and_keeps_mixed_encoding_titles() -> Result<()> {
@@ -306,7 +342,7 @@ mod tests {
                 meter: Some(12),
             },
         )]);
-        let import = parse_scores(&decode_xml(&xml), &metadata)?;
+        let import = parse_scores(&decode_xml(&xml), &metadata, false)?;
         assert_eq!(import.charts.len(), 1);
         assert_eq!(import.plays.len(), 3);
         let first = &import.plays[0];

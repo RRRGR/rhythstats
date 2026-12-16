@@ -35,8 +35,9 @@ impl Store {
             read_json(&self.0, "SELECT data FROM records WHERE scope = ?1", scope)?;
         let charts: Vec<Chart> =
             read_json(&self.0, "SELECT data FROM charts WHERE scope = ?1", scope)?;
+        let mut resolutions = HashMap::new();
         for play in &mut plays {
-            resolve_ksm_attempt(play, &charts);
+            resolve_ksm_attempt(play, &charts, &mut resolutions);
         }
         Ok((plays, charts))
     }
@@ -121,6 +122,26 @@ impl Store {
         stamp: Option<&str>,
     ) -> Result<bool> {
         let tx = self.0.transaction()?;
+        // A partial read must not replace known-good records or catalogs.
+        if import.incomplete {
+            let mut changed = false;
+            for play in &import.plays {
+                changed |= tx.execute(
+                    "INSERT OR IGNORE INTO records(scope,id,data) VALUES (?1,?2,?3)",
+                    params![scope, play.id, serde_json::to_string(play)?],
+                )? > 0;
+            }
+            for chart in &import.charts {
+                changed |= tx.execute(
+                    "INSERT OR IGNORE INTO charts(scope,chart_id,category,data) VALUES (?1,?2,?3,?4)",
+                    params![scope, chart.id, chart.table, serde_json::to_string(chart)?],
+                )? > 0;
+            }
+            tx.execute("DELETE FROM import_state WHERE scope=?1", [scope])?;
+            tx.execute("DELETE FROM catalog_state WHERE scope=?1", [scope])?;
+            tx.commit()?;
+            return Ok(changed);
+        }
         let was_scanned = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM scanned WHERE scope = ?1)",
             [scope],
@@ -157,16 +178,22 @@ impl Store {
     }
 }
 
-fn resolve_ksm_attempt(play: &mut Play, charts: &[Chart]) {
+fn resolve_ksm_attempt<'a>(
+    play: &mut Play,
+    charts: &'a [Chart],
+    resolutions: &mut HashMap<(String, String, String), Option<&'a Chart>>,
+) {
     if play.source != Source::Ksm
         || play.kind != Kind::Attempt
         || !play.chart.starts_with("ksm:result:")
     {
         return;
     }
-    if let Some(chart) =
+    let key = (play.title.clone(), play.mode.clone(), play.level.clone());
+    let chart = *resolutions.entry(key).or_insert_with(|| {
         crate::sources::ksm_capture::match_chart(&play.title, None, &play.mode, &play.level, charts)
-    {
+    });
+    if let Some(chart) = chart {
         play.chart.clone_from(&chart.id);
         play.title.clone_from(&chart.title);
         play.mode.clone_from(&chart.mode);
@@ -786,6 +813,42 @@ mod tests {
         );
         let no_firsts = crate::model::daily_updates(&refs, day, false);
         assert!(no_firsts.iter().all(|u| u.play.chart != "new chart"));
+        Ok(())
+    }
+
+    #[test]
+    fn partial_catalog_does_not_replace_known_metadata() -> Result<()> {
+        let mut store = Store::open(Path::new(":memory:"))?;
+        let mut import = Import {
+            charts: vec![Chart {
+                source: Source::Beatoraja,
+                id: "old".into(),
+                title: "Known title".into(),
+                artist: String::new(),
+                mode: "7K".into(),
+                level: "12".into(),
+                table: String::new(),
+                symbol: String::new(),
+            }],
+            ..Import::default()
+        };
+        store.merge_checked("bms", Source::Beatoraja, &import, 1, false, Some("first"))?;
+        import.incomplete = true;
+        import.charts[0].title = "Incomplete title".into();
+        let mut new_chart = import.charts[0].clone();
+        new_chart.id = "new".into();
+        import.charts.push(new_chart);
+        store.merge("bms", Source::Beatoraja, &import, 2, false)?;
+        let (_, charts) = store.load("bms")?;
+        assert_eq!(charts.len(), 2);
+        assert!(charts.iter().any(|chart| chart.id == "old" && chart.title == "Known title"));
+        assert!(store.cached_notices("bms", "first")?.is_none());
+        import.incomplete = false;
+        import.charts.remove(0);
+        store.merge("bms", Source::Beatoraja, &import, 3, false)?;
+        let (_, charts) = store.load("bms")?;
+        assert_eq!(charts.len(), 1);
+        assert_eq!(charts[0].id, "new");
         Ok(())
     }
 

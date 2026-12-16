@@ -27,6 +27,8 @@ Rust と GPUI で作られた Windows・macOS・Linux 用の音楽ゲーム記�
 
 ## ダウンロードとセットアップ
 
+日本国外で作成された Etterna プロフィールは、RhythStats を終了してから `config.json` の `"etterna_local_time": true` を設定し、再起動してください。日時をホストのローカルタイムゾーン（夏時間を含む）で解釈します。既定値は従来どおり JST で、日次集計も JST のままです。曖昧または存在しないローカル日時は日付不明として扱います。プロフィールは圧縮前後とも 256 MiB までです。
+
 ### macOS・Linux
 
 - macOS は Apple Silicon 用の `macOS-aarch64.app.zip` または Intel 用の `macOS-x86_64.app.zip` を展開し、`RhythStats.app` を「アプリケーション」に移します。アドホック署名で、Apple の公証は受けていません。画面取得には画面収録・アクセシビリティ・オートメーション、打鍵計測には入力監視の許可が必要です。
@@ -88,7 +90,11 @@ Type は dan-calc が選んだ譜面傾向、Pattern はその傾向に付く詳
 | `discord` / `discord_rules` | Discord Webhook へリザルト画像を投稿（既定の送信先は環境変数 `RHYTHSTATS_DISCORD_WEBHOOK`。レベル・ランプ・スコア条件の指定可） |
 | `mobile_bind` | 同一 LAN 内のスマホからベスト・履歴・VOLFORCE・画像を閲覧できるサーバーを起動（例: `"0.0.0.0:8765"`） |
 
+ループバック以外への公開には環境変数 `RHYTHSTATS_MOBILE_TOKEN`（16 バイト以上）が必要です。ユーザー名 `rhythstats`、パスワードにトークンを入力します。HTTP Basic 認証は暗号化されないため、信頼できる LAN 内でのみ利用するか、HTTPS リバースプロキシを経由してください。インターネットへの直接公開は避けてください。
+
 エラー発生時はデータフォルダーの `sdvx-stream-error.txt` に記録されます。
+
+同一データフォルダーを使う RhythStats は同時に 1 プロセスだけ起動できます。複数起動する場合はそれぞれ異なる `RHYTHSTATS_DATA_DIR` を設定してください。
 
 ## ビルド
 

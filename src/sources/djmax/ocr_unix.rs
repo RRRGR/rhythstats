@@ -5,7 +5,7 @@ fn ocr_lines(file: &Path, language: &str) -> Result<Vec<Value>> {
     let output = Command::new("tesseract")
         .arg(file)
         .args(["stdout", "-l", language, "--psm", "11", "tsv"])
-        .output()
+        .output_with_timeout(std::time::Duration::from_secs(15))
         .context("starting Tesseract OCR")?;
     if !output.status.success() {
         anyhow::bail!(
