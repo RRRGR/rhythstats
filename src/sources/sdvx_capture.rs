@@ -227,7 +227,7 @@ fn save_normalized(src: &Path, dst: &Path, orientation: Option<u16>) -> Result<(
 fn make_play(data: &Recognition, path: &Path) -> Option<Play> {
     let kind = match data.scene.as_deref() {
         Some("result") => Kind::Attempt,
-        Some("select") => Kind::Update,
+        Some("select") => Kind::Snapshot,
         _ => return None,
     };
     let title = data
@@ -536,7 +536,7 @@ mod tests {
         assert!(make_play(&data, &path).is_none());
         data.scene = Some("select".into());
         data.score = Some(1);
-        assert_eq!(make_play(&data, &path).unwrap().kind, Kind::Update);
+        assert_eq!(make_play(&data, &path).unwrap().kind, Kind::Snapshot);
         std::fs::remove_file(path).unwrap();
     }
 }

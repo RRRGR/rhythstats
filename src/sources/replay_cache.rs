@@ -76,8 +76,11 @@ impl Game {
             }
             let dir = crate::worker::data_dir();
             if let Ok(bytes) = serde_json::to_vec(&cache.entries) {
+                let path = dir.join(self.filename());
+                let staging = path.with_extension("json.new");
                 if fs::create_dir_all(&dir)
-                    .and_then(|_| fs::write(dir.join(self.filename()), bytes))
+                    .and_then(|_| fs::write(&staging, bytes))
+                    .and_then(|_| fs::rename(&staging, &path))
                     .is_ok()
                 {
                     cache.dirty = false;

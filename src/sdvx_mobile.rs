@@ -342,10 +342,10 @@ fn history_row(html: &mut String, p: &Play) {
         || "—".into(),
         |d| d.format("%Y-%m-%d %H:%M JST").to_string(),
     );
-    let kind = if p.kind == Kind::Attempt {
-        "Play"
-    } else {
-        "Selection"
+    let kind = match p.kind {
+        Kind::Attempt => "Play",
+        Kind::Update => "Update",
+        Kind::Snapshot => "Selection",
     };
     let _ = write!(html, "<article><strong>{}</strong><div class=meta><small>{kind} · LV {} · {} · {} · {date}</small><span>{}</span><span>EX {}</span></div></article>", escape(&p.title), escape(&p.level), escape(&p.mode), escape(p.lamp.as_ref().map_or("—", |l| l.name.as_str())), p.score.map_or_else(|| "—".into(), |v| v.to_string()), p.exscore.map_or_else(|| "—".into(), |v| v.to_string()));
 }
