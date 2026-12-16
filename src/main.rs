@@ -19,6 +19,7 @@ mod oraja_runtime;
 mod oraja_selection;
 mod oraja_walkure;
 mod oraja_window;
+mod process;
 mod sdvx_discord;
 mod sdvx_mobile;
 mod sdvx_reports;
@@ -32,6 +33,9 @@ mod ui;
 mod worker;
 
 fn main() -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    let _instance = live_input::acquire_storage(&worker::data_dir().join("instance.lock"))
+        .context("RhythStats data directory is unavailable or already in use")?;
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--check-imports")

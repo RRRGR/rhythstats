@@ -89,7 +89,7 @@ struct Saved {
     daily: BTreeMap<NaiveDate, BTreeMap<String, u64>>,
     totals: BTreeMap<String, u64>,
 }
-fn acquire_storage(path: &std::path::Path) -> std::io::Result<fs::File> {
+pub(crate) fn acquire_storage(path: &std::path::Path) -> std::io::Result<fs::File> {
     #[cfg(windows)]
     use std::os::windows::fs::OpenOptionsExt;
     if let Some(parent) = path.parent() {

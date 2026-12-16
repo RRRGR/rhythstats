@@ -133,9 +133,15 @@ struct Dashboard {
 impl Drop for Dashboard {
     fn drop(&mut self) {
         self.live_input.stop();
-        if crate::oraja_runtime::selected(&self.config).is_some() {
-            let _ = self.commands.send(Command::Shutdown);
-            if let Some(thread) = self.worker_thread.take() {
+        let _ = self.commands.send(Command::Shutdown);
+        if let Some(thread) = self.worker_thread.take() {
+            // Give normal shutdown a chance to flush records and close IPC, but
+            // do not block the window's destructor indefinitely on an external tool.
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while !thread.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if thread.is_finished() {
                 let _ = thread.join();
             }
         }

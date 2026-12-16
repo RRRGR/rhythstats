@@ -1,10 +1,12 @@
+use crate::process::CommandTimeout;
+
 #[cfg(target_os = "linux")]
 pub(crate) fn capture(exe: &Path, target: &Path) -> Result<bool> {
     use anyhow::Context;
     use std::process::Command;
     let window = Command::new("xdotool")
         .arg("getactivewindow")
-        .output()
+        .output_with_timeout(std::time::Duration::from_secs(5))
         .context("starting xdotool (X11 capture requires xdotool)")?;
     if !window.status.success() {
         return Ok(false);
@@ -12,7 +14,7 @@ pub(crate) fn capture(exe: &Path, target: &Path) -> Result<bool> {
     let id = String::from_utf8_lossy(&window.stdout).trim().to_owned();
     let pid = Command::new("xdotool")
         .args(["getwindowpid", &id])
-        .output()
+        .output_with_timeout(std::time::Duration::from_secs(5))
         .context("finding foreground process")?;
     if !pid.status.success() {
         return Ok(false);
@@ -39,7 +41,7 @@ pub(crate) fn capture(exe: &Path, target: &Path) -> Result<bool> {
     let output = Command::new("import")
         .args(["-window", &id])
         .arg(target)
-        .output()
+        .output_with_timeout(std::time::Duration::from_secs(5))
         .context("starting ImageMagick import")?;
     if !output.status.success() {
         anyhow::bail!(
@@ -59,7 +61,7 @@ pub(crate) fn capture(exe: &Path, target: &Path) -> Result<bool> {
     let script = "tell application \"System Events\"\nset p to first application process whose frontmost is true\nset pidValue to unix id of p\nset {x, y} to position of front window of p\nset {w, h} to size of front window of p\nreturn (pidValue as text) & \",\" & (x as text) & \",\" & (y as text) & \",\" & (w as text) & \",\" & (h as text)\nend tell";
     let info = Command::new("osascript")
         .args(["-e", script])
-        .output()
+        .output_with_timeout(std::time::Duration::from_secs(5))
         .context("querying the foreground window")?;
     if !info.status.success() {
         anyhow::bail!(
@@ -78,7 +80,7 @@ pub(crate) fn capture(exe: &Path, target: &Path) -> Result<bool> {
     }
     let path = Command::new("ps")
         .args(["-p", &fields[0].to_string(), "-o", "comm="])
-        .output()
+        .output_with_timeout(std::time::Duration::from_secs(5))
         .context("finding foreground executable")?;
     if !path.status.success()
         || !same_executable(Path::new(String::from_utf8_lossy(&path.stdout).trim()), exe)
@@ -89,7 +91,7 @@ pub(crate) fn capture(exe: &Path, target: &Path) -> Result<bool> {
     let output = Command::new("screencapture")
         .args(["-x", "-R", &rect])
         .arg(target)
-        .output()
+        .output_with_timeout(std::time::Duration::from_secs(5))
         .context("starting screencapture")?;
     if !output.status.success() {
         anyhow::bail!(

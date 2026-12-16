@@ -1,6 +1,7 @@
 //! Local-only DJMAX result recognition. Windows' built-in OCR runs in a child
 //! PowerShell process; it never uploads the captured image.
 use crate::model::{Import, Kind, Lamp, Play, Source};
+use crate::process::CommandTimeout;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::{
@@ -172,7 +173,7 @@ fn run_ocr(file: Option<&Path>, exe: &Path, text_only: bool) -> Result<Option<Va
             if text_only { "1" } else { "0" },
         )
         .creation_flags(0x08000000)
-        .output()
+        .output_with_timeout(std::time::Duration::from_secs(15))
         .context("starting Windows OCR")?;
     if !output.status.success() {
         anyhow::bail!("{}", String::from_utf8_lossy(&output.stderr).trim());

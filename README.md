@@ -92,7 +92,11 @@ Edit `sdvx-stream.json` in the data folder (see [data/sdvx-stream.example.json](
 | `discord` / `discord_rules` | Posts result screenshots to Discord Webhooks (default URL in `RHYTHSTATS_DISCORD_WEBHOOK`; supports level/lamp/score filters) |
 | `mobile_bind` | Hosts a LAN web viewer for bests, history, VOLFORCE, and screenshots (e.g. `"0.0.0.0:8765"`) |
 
+Non-loopback mobile binds require the environment variable `RHYTHSTATS_MOBILE_TOKEN` (at least 16 bytes). Log in as `rhythstats` using that token as the password. Loopback binds can run without a token. HTTP Basic authentication is not encrypted; only use this viewer on a trusted private network, or behind a trusted HTTPS reverse proxy. Do not expose it to the public internet.
+
 Errors are logged to `sdvx-stream-error.txt` in the data folder.
+
+Only one RhythStats process may use a given data directory at a time. For independent instances, assign distinct `RHYTHSTATS_DATA_DIR` values.
 
 ## Build
 

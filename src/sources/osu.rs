@@ -151,7 +151,9 @@ fn maps(bytes: &[u8]) -> Result<(HashMap<&str, Beatmap<'_>>, &str)> {
     r.bytes(13)?;
     let player = r.string()?;
     let count = r.count()?;
-    let mut result = HashMap::with_capacity(count);
+    let mut result = HashMap::new();
+    // A malformed count must not trigger a huge allocation before parsing.
+    result.try_reserve(count.min(100_000))?;
     for _ in 0..count {
         if version < 20191106 {
             r.bytes(4)?;
