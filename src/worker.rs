@@ -408,26 +408,61 @@ fn changed_record_scopes(current: &Config, updated: &Config) -> BTreeSet<Source>
         .collect()
 }
 
-fn load_saved(store: &Store, config: &Config, data: &mut Data) -> Result<()> {
+type SavedSources = BTreeMap<Source, (Vec<Play>, Vec<Chart>)>;
+
+// Cache deserialized records per source. Only committed writes invalidate a
+// source; configuration changes clear the cache before loading the new scopes.
+fn load_saved(
+    store: &Store,
+    config: &Config,
+    data: &mut Data,
+    saved: &mut SavedSources,
+) -> Result<()> {
     let capture_scope = capture_scope(config);
     let mut all_plays = Vec::new();
     let mut all_charts = Vec::new();
     for source in Source::ALL {
         let state = data.status.entry(source).or_default();
-        match store.load(&scope(config, source)) {
-            Ok((mut plays, charts)) => {
-                if source == Source::Sdvx && !config.sdvx_screenshots.as_os_str().is_empty() {
-                    match store.load(&capture_scope) {
-                        Ok((captured, _)) => combine_sdvx(&mut plays, captured),
-                        Err(e) => state.error = Some(format!("{e:#}")),
+        if let std::collections::btree_map::Entry::Vacant(entry) = saved.entry(source) {
+            match store.load(&scope(config, source)) {
+                Ok((mut plays, charts)) => {
+                    if source == Source::Sdvx && !config.sdvx_screenshots.as_os_str().is_empty() {
+                        match store.load(&capture_scope) {
+                            Ok((mut captured, _)) => {
+                                // Historical selection observations were saved as
+                                // Update. Keep their bests without inventing an achievement.
+                                for play in &mut captured {
+                                    if play.kind == Kind::Update {
+                                        play.kind = Kind::Snapshot;
+                                    }
+                                }
+                                combine_sdvx(&mut plays, captured);
+                            }
+                            Err(e) => {
+                                state.error = Some(format!("{e:#}"));
+                                // Retry on the next load rather than caching an
+                                // incomplete source.
+                                state.records = plays.len();
+                                state.charts = charts.len();
+                                all_plays.extend(plays);
+                                all_charts.extend(charts);
+                                continue;
+                            }
+                        }
                     }
+                    entry.insert((plays, charts));
                 }
-                state.records = plays.len();
-                state.charts = charts.len();
-                all_plays.extend(plays);
-                all_charts.extend(charts);
+                Err(error) => {
+                    state.error = Some(format!("{error:#}"));
+                    continue;
+                }
             }
-            Err(error) => state.error = Some(format!("{error:#}")),
+        }
+        if let Some((plays, charts)) = saved.get(&source) {
+            state.records = plays.len();
+            state.charts = charts.len();
+            all_plays.extend(plays.iter().cloned());
+            all_charts.extend(charts.iter().cloned());
         }
     }
     if config.bmz.as_os_str().is_empty() && config.beatoraja.as_os_str().is_empty() {
@@ -462,6 +497,7 @@ fn run(
     let mut ksm_baselined = false;
     let mut sdvx_tracker = sdvx_capture::Tracker::default();
     let mut data = Data::default();
+    let mut saved = SavedSources::new();
     let mut load_scope = true;
     let mut force = false;
     let mut previous = BTreeSet::new();
@@ -499,7 +535,8 @@ fn run(
             table_errors.clear();
         }
         if load_scope {
-            load_saved(&store, &config, &mut data)?;
+            saved.clear();
+            load_saved(&store, &config, &mut data, &mut saved)?;
             load_scope = false;
             overlay_key = None;
             data.loading = true;
@@ -577,6 +614,9 @@ fn run(
             )
             .map(|(updated, notices)| {
                 reload |= updated;
+                if updated {
+                    saved.remove(&source);
+                }
                 if source == Source::Ksm {
                     ksm_baselined = true;
                 }
@@ -617,7 +657,10 @@ fn run(
             )
             .and_then(|()| {
                 if let Some(play) = &ksm_tracker.pending {
-                    reload |= store.record_attempt(&scope(&config, Source::Ksm), play)?;
+                    if store.record_attempt(&scope(&config, Source::Ksm), play)? {
+                        reload = true;
+                        saved.remove(&Source::Ksm);
+                    }
                     ksm_tracker.pending = None;
                 }
                 Ok(())
@@ -635,7 +678,10 @@ fn run(
             );
             let result = capture.and_then(|import| {
                 if !import.plays.is_empty() {
-                    reload |= store.merge(&capture_scope, Source::Sdvx, &import, now, false)?;
+                    if store.merge(&capture_scope, Source::Sdvx, &import, now, false)? {
+                        reload = true;
+                        saved.remove(&Source::Sdvx);
+                    }
                 }
                 sdvx_tracker.acknowledge();
                 Ok(import.notices)
@@ -661,7 +707,7 @@ fn run(
             changed = true;
         }
         if reload {
-            load_saved(&store, &config, &mut data)?;
+            load_saved(&store, &config, &mut data, &mut saved)?;
         }
         if config.sdvx_mode == SdvxMode::Capture && !sdvx_tracker.has_pending() {
             stream.get_or_insert_with(Default::default).update(
@@ -905,6 +951,27 @@ mod mode_tests {
     use super::*;
 
     #[test]
+    fn source_cache_invalidates_only_changed_source() -> Result<()> {
+        let mut store = Store::open(std::path::Path::new(":memory:"))?;
+        let config = Config::default();
+        let mut data = Data::default();
+        let mut saved = SavedSources::new();
+        load_saved(&store, &config, &mut data, &mut saved)?;
+        let play: Play = serde_json::from_value(serde_json::json!({
+            "source":"Osu","id":"new","chart":"abc","title":"Song","artist":"",
+            "mode":"Mania","level":"Hard","variant":"","at":1,"kind":"Attempt"
+        }))?;
+        store.record_attempt(&scope(&config, Source::Osu), &play)?;
+        load_saved(&store, &config, &mut data, &mut saved)?;
+        assert!(data.plays.is_empty());
+        saved.remove(&Source::Osu);
+        load_saved(&store, &config, &mut data, &mut saved)?;
+        assert_eq!(data.plays.len(), 1);
+        assert_eq!(data.plays[0].id, "new");
+        Ok(())
+    }
+
+    #[test]
     fn restart_reuses_committed_scores_and_rechecks_modified_inputs() -> Result<()> {
         let dir =
             std::env::temp_dir().join(format!("rhythstats-startup-test-{}", std::process::id()));
@@ -936,7 +1003,7 @@ mod mode_tests {
         }
         let mut store = Store::open(&db)?;
         let mut data = Data::default();
-        load_saved(&store, &config, &mut data)?;
+        load_saved(&store, &config, &mut data, &mut SavedSources::new())?;
         assert_eq!(data.plays.len(), 1);
         let cached = import_source(&mut store, &config, source, 2, false, false, |_| {
             panic!("unexpected rescan")

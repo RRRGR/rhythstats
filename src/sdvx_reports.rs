@@ -60,8 +60,16 @@ pub fn volforce(level: i64, score: i64, lamp: i32) -> i64 {
 }
 
 pub fn bests(plays: &[Play]) -> Vec<Best> {
+    bests_with_levels(
+        plays.iter().filter(|p| p.source == Source::Sdvx).map(|play| {
+            (play, play.level.parse::<i64>().ok().filter(|v| *v > 0))
+        }),
+    )
+}
+
+fn bests_with_levels<'a>(plays: impl Iterator<Item = (&'a Play, Option<i64>)>) -> Vec<Best> {
     let mut charts = BTreeMap::<&str, Best>::new();
-    for play in plays.iter().filter(|p| p.source == Source::Sdvx) {
+    for (play, level) in plays {
         let best = charts.entry(&play.chart).or_insert_with(|| Best {
             title: play.title.clone(),
             difficulty: play.mode.clone(),
@@ -74,7 +82,7 @@ pub fn bests(plays: &[Play]) -> Vec<Best> {
             grade: "D",
         });
         if best.level.is_none() {
-            best.level = play.level.parse::<i64>().ok().filter(|v| *v > 0);
+            best.level = level;
         }
         best.score = best.score.max(play.score);
         best.exscore = best.exscore.max(play.exscore);
@@ -85,7 +93,9 @@ pub fn bests(plays: &[Play]) -> Vec<Best> {
         {
             best.lamp = play.lamp.clone();
         }
-        best.last_played = best.last_played.max(play.at);
+        if play.kind == Kind::Attempt {
+            best.last_played = best.last_played.max(play.at);
+        }
     }
     let mut values: Vec<_> = charts.into_values().collect();
     for best in &mut values {
@@ -109,9 +119,7 @@ pub fn ranking(plays: &[Play]) -> Vec<Best> {
     let master = MASTER.get_or_init(|| {
         serde_json::from_str(include_str!("../data/sdvx/master.json")).expect("bundled SDVX master")
     });
-    let valid: Vec<Play> = plays
-        .iter()
-        .filter_map(|play| {
+    let valid = plays.iter().filter_map(|play| {
             if play.source != Source::Sdvx {
                 return None;
             }
@@ -136,14 +144,9 @@ pub fn ranking(plays: &[Play]) -> Vec<Best> {
             {
                 return None;
             }
-            let mut play = play.clone();
-            if recorded.is_none() {
-                play.level = master_level.to_string();
-            }
-            Some(play)
-        })
-        .collect();
-    bests(&valid).into_iter().take(50).collect()
+            Some((play, recorded.or(Some(master_level))))
+        });
+    bests_with_levels(valid).into_iter().take(50).collect()
 }
 
 pub fn total_vf(ranking: &[Best]) -> i64 {
@@ -217,10 +220,10 @@ pub fn export(outdir: &Path, plays: &[Play]) -> Result<()> {
             p.lamp.as_ref().map_or_else(String::new, |v| v.name.clone()),
             p.score.map_or_else(String::new, |v| v.to_string()),
             p.exscore.map_or_else(String::new, |v| v.to_string()),
-            if p.kind == Kind::Attempt {
-                "Play"
-            } else {
-                "Update"
+            match p.kind {
+                Kind::Attempt => "Play",
+                Kind::Update => "Update",
+                Kind::Snapshot => "Snapshot",
             }
             .into(),
         ]));
@@ -270,6 +273,16 @@ mod tests {
         assert_eq!(volforce(20, 10_000_000, 6), 462);
         assert_eq!(volforce(20, 10_000_000, 0), 0);
         assert_eq!(csv_field("a,\"b\""), "\"a,\"\"b\"\"\"");
+    }
+
+    #[test]
+    fn selection_snapshot_preserves_best_without_advancing_last_played() {
+        let attempt = play("attempt", 9_800_000, 1000, 2, Kind::Attempt);
+        let mut snapshot = play("selection", 9_900_000, 1100, 6, Kind::Snapshot);
+        snapshot.at = Some(1_700_000_100);
+        let result = bests(&[attempt.clone(), snapshot]);
+        assert_eq!(result[0].score, Some(9_900_000));
+        assert_eq!(result[0].last_played, attempt.at);
     }
 
     #[test]
