@@ -304,6 +304,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn etterna_timestamps_keep_jst_default_and_offer_local_time() {
+        let wall = "2026-01-15 21:00:00";
+        let naive = NaiveDateTime::parse_from_str(wall, "%Y-%m-%d %H:%M:%S").unwrap();
+        assert_eq!(timestamp(wall, false), Some(naive.and_utc().timestamp() - 9 * 3600));
+        assert_eq!(
+            timestamp(wall, true),
+            chrono::Local.from_local_datetime(&naive).single().map(|time| time.timestamp())
+        );
+    }
+
+    #[test]
     fn imports_saved_scores_by_rate_and_keeps_mixed_encoding_titles() -> Result<()> {
         let mut xml = String::from(
             r#"<Stats><PlayerScores><Chart Key="chart" Song="日本語 &amp; F@ngad" Steps="Hard">

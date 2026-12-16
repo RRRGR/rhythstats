@@ -35,8 +35,9 @@ impl Store {
             read_json(&self.0, "SELECT data FROM records WHERE scope = ?1", scope)?;
         let charts: Vec<Chart> =
             read_json(&self.0, "SELECT data FROM charts WHERE scope = ?1", scope)?;
+        let mut resolutions = HashMap::new();
         for play in &mut plays {
-            resolve_ksm_attempt(play, &charts);
+            resolve_ksm_attempt(play, &charts, &mut resolutions);
         }
         Ok((plays, charts))
     }
@@ -177,16 +178,22 @@ impl Store {
     }
 }
 
-fn resolve_ksm_attempt(play: &mut Play, charts: &[Chart]) {
+fn resolve_ksm_attempt<'a>(
+    play: &mut Play,
+    charts: &'a [Chart],
+    resolutions: &mut HashMap<(String, String, String), Option<&'a Chart>>,
+) {
     if play.source != Source::Ksm
         || play.kind != Kind::Attempt
         || !play.chart.starts_with("ksm:result:")
     {
         return;
     }
-    if let Some(chart) =
+    let key = (play.title.clone(), play.mode.clone(), play.level.clone());
+    let chart = *resolutions.entry(key).or_insert_with(|| {
         crate::sources::ksm_capture::match_chart(&play.title, None, &play.mode, &play.level, charts)
-    {
+    });
+    if let Some(chart) = chart {
         play.chart.clone_from(&chart.id);
         play.title.clone_from(&chart.title);
         play.mode.clone_from(&chart.mode);

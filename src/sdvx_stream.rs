@@ -144,6 +144,7 @@ fn run(receiver: mpsc::Receiver<Frame>) {
                 continue;
             }
             Err(e) => {
+                let _ = mobile.update("", &frame.plays, None, None);
                 log_error(&dir, &e.into());
                 continue;
             }
