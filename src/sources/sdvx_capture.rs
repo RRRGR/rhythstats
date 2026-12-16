@@ -19,10 +19,25 @@ pub struct Tracker {
     in_result: bool,
     absent: u8,
     cursor: usize,
+    pending_records: Vec<Play>,
     warned: bool,
 }
 impl Tracker {
+    pub(crate) fn acknowledge(&mut self) {
+        self.pending_records.clear();
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending_records.is_empty()
+    }
+
     pub fn scan(&mut self, exe: &Path, screenshots: &Path, running: bool) -> Result<Import> {
+        if self.has_pending() {
+            return Ok(Import {
+                plays: self.pending_records.clone(),
+                ..Import::default()
+            });
+        }
         let mut out = Import::default();
         self.last_result = None;
         if running {
@@ -151,11 +166,10 @@ impl Tracker {
                     } else if let Some(sig) = signature(&path) {
                         self.seen.insert(path, sig);
                     }
-                } else if let Some(sig) = signature(&path) {
-                    self.seen.insert(path, sig);
                 }
             }
         }
+        self.pending_records.clone_from(&out.plays);
         Ok(out)
     }
     fn notice(&mut self, out: &mut Import, e: &anyhow::Error) {
