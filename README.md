@@ -96,6 +96,8 @@ Non-loopback mobile binds require the environment variable `RHYTHSTATS_MOBILE_TO
 
 Errors are logged to `sdvx-stream-error.txt` in the data folder.
 
+DJMAX live captures and screenshots are retained as separate raw observations in the local database. History and statistics pair matching observations one-to-one within 30 seconds. This is a heuristic, not a guaranteed play identity; unmatched observations remain visible. KSM can recognize a changed score on the same chart after two consistent OCR readings.
+
 Only one RhythStats process may use a given data directory at a time. For independent instances, assign distinct `RHYTHSTATS_DATA_DIR` values.
 
 ## Build

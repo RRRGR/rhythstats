@@ -5,7 +5,7 @@ use crate::process::CommandTimeout;
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, BTreeSet, HashSet},
     path::{Path, PathBuf},
     process::Command,
     time::{SystemTime, UNIX_EPOCH},
@@ -23,7 +23,6 @@ pub struct Tracker {
     absent_polls: u8,
     sequence: u64,
     warned: bool,
-    recent: Vec<(String, i64, bool)>,
 }
 
 impl Tracker {
@@ -49,9 +48,7 @@ impl Tracker {
                             let now = now();
                             play.id = format!("live-{now}-{}", self.sequence);
                             play.at = Some(now);
-                            if !self.duplicate(&play, true) {
-                                output.plays.push(play);
-                            }
+                            output.plays.push(play);
                             self.in_result = true;
                         }
                     } else {
@@ -100,9 +97,7 @@ impl Tracker {
                                 .ok()
                                 .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                                 .map(|d| d.as_secs() as i64);
-                            if !self.duplicate(&play, false) {
-                                output.plays.push(play);
-                            }
+                            output.plays.push(play);
                         }
                     }
                     Ok(None) => {}
@@ -121,19 +116,47 @@ impl Tracker {
         }
     }
 
-    fn duplicate(&mut self, play: &Play, live: bool) -> bool {
-        let at = play.at.unwrap_or_else(now);
-        let key = format!("{}|{:?}|{:?}", play.chart, play.score, play.accuracy);
-        let duplicate = self
-            .recent
-            .iter()
-            .any(|(k, t, was_live)| *was_live != live && *k == key && (at - *t).abs() <= 30);
-        self.recent.push((key, at, live));
-        if self.recent.len() > 100 {
-            self.recent.remove(0);
+}
+
+// Keep both raw observations in SQLite. Pair live and screenshot results only
+// when producing a history snapshot, so matching survives restarts and never
+// permanently discards an ambiguous observation.
+pub(crate) fn deduplicate_observations(plays: &mut Vec<Play>) {
+    let key = |play: &Play| {
+        (play.chart.clone(), play.score, play.accuracy.map(f64::to_bits))
+    };
+    let mut live = BTreeMap::<_, BTreeSet<(i64, usize)>>::new();
+    let mut screenshots = Vec::new();
+    for (index, play) in plays.iter().enumerate() {
+        if play.source != Source::Djmax || play.kind != Kind::Attempt {
+            continue;
         }
-        duplicate
+        let Some(at) = play.at else { continue };
+        if play.id.starts_with("live-") {
+            live.entry(key(play)).or_default().insert((at, index));
+        } else if play.id.starts_with("screenshot-") {
+            screenshots.push((at, index));
+        }
     }
+    screenshots.sort_by(|(a, i), (b, j)| a.cmp(b).then_with(|| plays[*i].id.cmp(&plays[*j].id)));
+    let mut duplicates = HashSet::new();
+    for (at, index) in screenshots {
+        let Some(choices) = live.get_mut(&key(&plays[index])) else { continue };
+        let nearest = choices
+            .range((at.saturating_sub(30), 0)..=(at.saturating_add(30), usize::MAX))
+            .min_by_key(|(time, i)| (time.abs_diff(at), plays[*i].id.as_str()))
+            .copied();
+        if let Some(entry) = nearest {
+            choices.remove(&entry);
+            duplicates.insert(index);
+        }
+    }
+    let mut index = 0;
+    plays.retain(|_| {
+        let keep = !duplicates.contains(&index);
+        index += 1;
+        keep
+    });
 }
 
 fn now() -> i64 {
@@ -493,13 +516,30 @@ mod tests {
 
     #[test]
     fn cross_source_duplicate_does_not_suppress_repeat_plays() {
-        let mut tracker = Tracker::default();
-        let mut play = parse(&fixture()).unwrap();
-        play.at = Some(1000);
-        assert!(!tracker.duplicate(&play, true));
-        assert!(!tracker.duplicate(&play, true));
-        assert!(tracker.duplicate(&play, false));
-        play.at = Some(1031);
-        assert!(!tracker.duplicate(&play, false));
+        let play = parse(&fixture()).unwrap();
+        let observation = |id: &str, at| Play {
+            id: id.into(),
+            at: Some(at),
+            ..play.clone()
+        };
+        let raw = vec![
+            observation("live-1", 1000),
+            observation("live-2", 1005),
+            observation("screenshot-1", 1001),
+            observation("screenshot-2", 1006),
+            observation("screenshot-3", 1007),
+            observation("screenshot-4", 1100),
+        ];
+        let mut history = raw.clone();
+        deduplicate_observations(&mut history);
+        assert_eq!(history.len(), 4);
+        assert!(history.iter().any(|p| p.id == "screenshot-3"));
+        assert!(history.iter().any(|p| p.id == "screenshot-4"));
+        // Rebuilding from the same persisted observations is deterministic.
+        let mut rebuilt = raw;
+        rebuilt.reverse();
+        deduplicate_observations(&mut rebuilt);
+        let ids = |plays: &[Play]| plays.iter().map(|p| p.id.clone()).collect::<BTreeSet<_>>();
+        assert_eq!(ids(&history), ids(&rebuilt));
     }
 }

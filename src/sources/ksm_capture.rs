@@ -8,8 +8,8 @@ use std::path::Path;
 pub struct Tracker {
     absent_polls: u8,
     pub pending: Option<Play>,
-    last_chart: Option<(String, String, String)>,
-    next_chart: Option<(String, String, String)>,
+    last_chart: Option<(String, String, String, Option<i64>)>,
+    next_chart: Option<(String, String, String, Option<i64>)>,
 }
 
 impl Tracker {
@@ -64,7 +64,7 @@ impl Tracker {
         if let Some(result) = ksm_result::parse(&data) {
             self.absent_polls = 0;
             let play = to_play(result, charts, at.timestamp_micros());
-            if self.new_result(&play.title, &play.mode, &play.level) {
+            if self.new_result(&play.title, &play.mode, &play.level, play.score) {
                 self.pending = Some(play);
             }
         } else if !ksm_result::is_result(&data) {
@@ -79,17 +79,19 @@ impl Tracker {
         Ok(())
     }
 
-    fn new_result(&mut self, title: &str, mode: &str, level: &str) -> bool {
-        let chart = (normalized(title), mode.to_owned(), level.to_owned());
+    fn new_result(&mut self, title: &str, mode: &str, level: &str, score: Option<i64>) -> bool {
+        let chart = (normalized(title), mode.to_owned(), level.to_owned(), score);
         if let Some(last) = &self.last_chart {
             let same_chart = last.0 == chart.0
                 && last.2 == chart.2
                 && (last.1 == chart.1 || last.1.is_empty() || chart.1.is_empty());
-            if same_chart || last.2.is_empty() || chart.2.is_empty() {
+            let different_score = last.3.zip(chart.3).is_some_and(|(a, b)| a != b);
+            if (same_chart && !different_score) || last.2.is_empty() || chart.2.is_empty() {
                 self.next_chart = None;
                 return false;
             }
-            // Two consistent readings distinguish a different chart from a transient OCR error.
+            // Two consistent readings distinguish a different chart or score
+            // from a transient OCR error when the intermediate screen was missed.
             if self.next_chart.as_ref() != Some(&chart) {
                 self.next_chart = Some(chart);
                 return false;
@@ -317,11 +319,22 @@ mod tests {
     #[test]
     fn requires_stable_new_chart_when_intermediate_screen_was_missed() {
         let mut tracker = Tracker::default();
-        assert!(tracker.new_result("One", "infinite", "19"));
-        assert!(!tracker.new_result("One", "infinite", "19"));
-        assert!(!tracker.new_result("Two", "infinite", "19"));
-        assert!(tracker.new_result("Two", "infinite", "19"));
-        assert!(!tracker.new_result("Two", "infinite", "19"));
+        assert!(tracker.new_result("One", "infinite", "19", Some(100)));
+        assert!(!tracker.new_result("One", "infinite", "19", Some(100)));
+        assert!(!tracker.new_result("Two", "infinite", "19", Some(100)));
+        assert!(tracker.new_result("Two", "infinite", "19", Some(100)));
+        assert!(!tracker.new_result("Two", "infinite", "19", Some(100)));
+    }
+
+    #[test]
+    fn accepts_stable_changed_score_on_same_chart() {
+        let mut tracker = Tracker::default();
+        assert!(tracker.new_result("One", "infinite", "19", Some(100)));
+        assert!(!tracker.new_result("One", "infinite", "19", Some(200)));
+        assert!(!tracker.new_result("One", "infinite", "19", Some(100)));
+        assert!(!tracker.new_result("One", "infinite", "19", Some(200)));
+        assert!(tracker.new_result("One", "infinite", "19", Some(200)));
+        assert!(!tracker.new_result("One", "infinite", "19", Some(200)));
     }
 
     #[test]
@@ -341,8 +354,8 @@ mod tests {
         };
         let first = to_play(frame("Ethereal RayCIDMSP]"), &charts, 1);
         let next = to_play(frame("Ethereal Ray[IDMSP]"), &charts, 2);
-        assert!(tracker.new_result(&first.title, &first.mode, &first.level));
-        assert!(!tracker.new_result(&next.title, &next.mode, &next.level));
-        assert!(!tracker.new_result(&next.title, &next.mode, &next.level));
+        assert!(tracker.new_result(&first.title, &first.mode, &first.level, first.score));
+        assert!(!tracker.new_result(&next.title, &next.mode, &next.level, next.score));
+        assert!(!tracker.new_result(&next.title, &next.mode, &next.level, next.score));
     }
 }
