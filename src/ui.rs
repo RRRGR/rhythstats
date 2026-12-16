@@ -102,6 +102,7 @@ struct Dashboard {
     review_session: Option<(i64, i64)>,
     filter: Filter,
     stats_filter: Filter,
+    stats_cache: stats::StatsCache,
     bmz_stats: BmzFilter,
     bmz_history: BmzFilter,
     table: String,
@@ -211,6 +212,7 @@ impl Dashboard {
             review_session: None,
             filter: Filter::All,
             stats_filter,
+            stats_cache: stats::StatsCache::default(),
             bmz_stats,
             bmz_history: BmzFilter::default(),
             table: config.stats_table.clone(),
@@ -966,50 +968,20 @@ impl Dashboard {
             )
     }
 
-    fn statistics(&self, cx: &mut Context<Self>) -> Div {
-        let mut tables = BTreeSet::new();
-        let mut modes = BTreeSet::new();
-        for chart in self
-            .data
-            .charts
-            .iter()
-            .filter(|chart| self.stats_filter.matches(chart.source))
-        {
-            if !chart.table.is_empty() {
-                tables.insert(chart.table.as_str());
-            }
-            if !chart.mode.is_empty() {
-                modes.insert(chart.mode.as_str());
-            }
-        }
-        for play in self
-            .data
-            .plays
-            .iter()
-            .filter(|play| !play.is_course() && self.bmz_stats.matches(self.stats_filter, play))
-        {
-            if !play.mode.is_empty() {
-                modes.insert(play.mode.as_str());
-            }
-        }
-        let table = if tables.contains(self.table.as_str()) {
-            &self.table
-        } else {
-            ""
-        };
-        let mode = if modes.contains(self.mode.as_str()) {
-            &self.mode
-        } else {
-            ""
-        };
-        let levels = stats::difficulties(
+    fn statistics(&mut self, cx: &mut Context<Self>) -> Div {
+        let view = self.stats_cache.get(
             &self.data.charts,
             &self.data.plays,
             self.stats_filter,
             self.bmz_stats,
-            table,
-            mode,
+            &self.table,
+            &self.mode,
         );
+        let tables = &view.tables;
+        let modes = &view.modes;
+        let table = view.table.as_str();
+        let mode = view.mode.as_str();
+        let levels = &view.levels;
         let mut body = column().gap_4().child(self.filters(true, cx));
         if self.stats_filter == Filter::Game(Source::Bmz) {
             body = body.child(self.bmz_filters(true, cx));
@@ -1044,7 +1016,7 @@ impl Dashboard {
             body = body.child(
                 row().flex_wrap().gap_2().children(
                     std::iter::once("")
-                        .chain(tables)
+                        .chain(tables.iter().map(String::as_str))
                         .enumerate()
                         .map(|(index, name)| {
                             let value = name.to_owned();
@@ -1072,7 +1044,7 @@ impl Dashboard {
             body = body.child(
                 row().flex_wrap().gap_2().children(
                     std::iter::once("")
-                        .chain(modes)
+                        .chain(modes.iter().map(String::as_str))
                         .enumerate()
                         .map(|(index, name)| {
                             let value = name.to_owned();
@@ -1280,7 +1252,7 @@ impl Dashboard {
                                             muted(
                                                 self.config
                                                     .language
-                                                    .text(chart.lamp.map_or_else(
+                                                    .text(chart.lamp.as_ref().map_or_else(
                                                         || {
                                                             if chart.played {
                                                                 "ランプ不明"
@@ -1341,7 +1313,7 @@ impl Dashboard {
         if self.image_busy {
             return;
         }
-        let levels = stats::difficulties(
+        let view = self.stats_cache.get(
             &self.data.charts,
             &self.data.plays,
             self.stats_filter,
@@ -1349,6 +1321,7 @@ impl Dashboard {
             table,
             mode,
         );
+        let levels = &view.levels;
         let lang = self.config.language;
         let mut rows = Vec::new();
         for level in levels {
@@ -1392,8 +1365,8 @@ impl Dashboard {
                 lamps,
             });
             if self.expanded.as_deref() == Some(level.level.as_str()) {
-                for chart in level.charts {
-                    let lamp = chart.lamp.map_or_else(
+                for chart in &level.charts {
+                    let lamp = chart.lamp.as_ref().map_or_else(
                         || {
                             if chart.played {
                                 "ランプ不明"

@@ -1,5 +1,8 @@
 use crate::model::{BmzInput, BmzRule, Chart, Lamp, Play, Source};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Filter {
@@ -82,6 +85,124 @@ pub struct Difficulty<'a> {
     pub average_min_miss_percentage: Option<f64>,
     pub miss_charts: usize,
     pub lamps: BTreeMap<(i32, &'a str), usize>,
+}
+
+// Owned presentation data avoids borrowing the worker snapshot across UI renders.
+pub struct CachedBest {
+    pub title: String,
+    pub artist: String,
+    pub score: Option<f64>,
+    pub min_miss_percentage: Option<f64>,
+    pub lamp: Option<Lamp>,
+    pub played: bool,
+}
+
+pub struct CachedDifficulty {
+    pub level: String,
+    pub charts: Vec<CachedBest>,
+    pub average: Option<f64>,
+    pub average_min_miss_percentage: Option<f64>,
+    pub miss_charts: usize,
+    pub lamps: Vec<((i32, String), usize)>,
+}
+
+pub struct StatsView {
+    pub tables: Vec<String>,
+    pub modes: Vec<String>,
+    pub table: String,
+    pub mode: String,
+    pub levels: Vec<CachedDifficulty>,
+}
+
+struct StatsEntry {
+    charts: Arc<[Chart]>,
+    plays: Arc<[Play]>,
+    filter: Filter,
+    bmz: BmzFilter,
+    requested_table: String,
+    requested_mode: String,
+    view: Arc<StatsView>,
+}
+
+/// A single-entry cache: page, expansion, theme and status changes do not
+/// invalidate aggregation. Keep the Arc identities alive to avoid pointer reuse.
+#[derive(Default)]
+pub struct StatsCache(Option<StatsEntry>);
+
+impl StatsCache {
+    pub fn get(
+        &mut self,
+        charts: &Arc<[Chart]>,
+        plays: &Arc<[Play]>,
+        filter: Filter,
+        bmz: BmzFilter,
+        requested_table: &str,
+        requested_mode: &str,
+    ) -> Arc<StatsView> {
+        if let Some(entry) = &self.0 {
+            if Arc::ptr_eq(&entry.charts, charts)
+                && Arc::ptr_eq(&entry.plays, plays)
+                && entry.filter == filter
+                && entry.bmz == bmz
+                && (entry.requested_table == requested_table || entry.view.table == requested_table)
+                && (entry.requested_mode == requested_mode || entry.view.mode == requested_mode)
+            {
+                return entry.view.clone();
+            }
+        }
+        let mut tables = BTreeSet::new();
+        let mut modes = BTreeSet::new();
+        for chart in charts.iter().filter(|chart| filter.matches(chart.source)) {
+            if !chart.table.is_empty() {
+                tables.insert(chart.table.as_str());
+            }
+            if !chart.mode.is_empty() {
+                modes.insert(chart.mode.as_str());
+            }
+        }
+        for play in plays.iter().filter(|play| !play.is_course() && bmz.matches(filter, play)) {
+            if !play.mode.is_empty() {
+                modes.insert(play.mode.as_str());
+            }
+        }
+        let table = if tables.contains(requested_table) { requested_table } else { "" };
+        let mode = if modes.contains(requested_mode) { requested_mode } else { "" };
+        let levels = difficulties(charts, plays, filter, bmz, table, mode)
+            .into_iter()
+            .map(|level| CachedDifficulty {
+                level: level.level,
+                charts: level.charts.into_iter().map(|best| CachedBest {
+                    title: best.title.to_owned(),
+                    artist: best.artist.to_owned(),
+                    score: best.score,
+                    min_miss_percentage: best.min_miss_percentage,
+                    lamp: best.lamp.cloned(),
+                    played: best.played,
+                }).collect(),
+                average: level.average,
+                average_min_miss_percentage: level.average_min_miss_percentage,
+                miss_charts: level.miss_charts,
+                lamps: level.lamps.into_iter().map(|((rank, name), count)| ((rank, name.to_owned()), count)).collect(),
+            })
+            .collect();
+        let view = Arc::new(StatsView {
+            tables: tables.into_iter().map(str::to_owned).collect(),
+            modes: modes.into_iter().map(str::to_owned).collect(),
+            table: table.to_owned(),
+            mode: mode.to_owned(),
+            levels,
+        });
+        self.0 = Some(StatsEntry {
+            charts: charts.clone(),
+            plays: plays.clone(),
+            filter,
+            bmz,
+            requested_table: requested_table.to_owned(),
+            requested_mode: requested_mode.to_owned(),
+            view: view.clone(),
+        });
+        view
+    }
 }
 
 pub fn difficulties<'a>(
@@ -257,6 +378,35 @@ fn natural_level(label: &str) -> (&str, f64, &str) {
 mod tests {
     use super::*;
     use crate::model::Kind;
+
+    #[test]
+    fn statistics_cache_reuses_unchanged_snapshot_and_invalidates_filters() {
+        let charts: Arc<[Chart]> = vec![Chart {
+            source: Source::Ksm,
+            id: "chart".into(),
+            title: "Song".into(),
+            artist: String::new(),
+            mode: "infinite".into(),
+            level: "18".into(),
+            table: "table".into(),
+            symbol: String::new(),
+        }].into();
+        let plays: Arc<[Play]> = Vec::new().into();
+        let mut cache = StatsCache::default();
+        let filter = Filter::Game(Source::Ksm);
+        let bmz = BmzFilter::default();
+        let first = cache.get(&charts, &plays, filter, bmz, "table", "infinite");
+        let same = cache.get(&charts, &plays, filter, bmz, "table", "infinite");
+        assert!(Arc::ptr_eq(&first, &same));
+        assert_eq!(first.levels.len(), 1);
+        let changed = cache.get(&charts, &plays, filter, bmz, "missing", "infinite");
+        assert!(!Arc::ptr_eq(&first, &changed));
+        assert!(changed.table.is_empty());
+        let replacement: Arc<[Chart]> = Vec::new().into();
+        let empty = cache.get(&replacement, &plays, filter, bmz, "table", "infinite");
+        assert!(empty.levels.is_empty());
+        assert!(!Arc::ptr_eq(&changed, &empty));
+    }
 
     #[test]
     fn uses_one_best_per_chart_across_bms_players() {
