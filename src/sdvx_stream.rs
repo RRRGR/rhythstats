@@ -525,6 +525,11 @@ mod tests {
     }
 }
 
+pub(crate) fn validate_settings(value: &serde_json::Value) -> Result<()> {
+    let _: Settings = serde_json::from_value(value.clone())?;
+    Ok(())
+}
+
 pub fn edit_settings() -> Result<()> {
     let dir = crate::worker::data_dir();
     fs::create_dir_all(&dir)?;

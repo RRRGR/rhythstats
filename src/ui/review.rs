@@ -208,22 +208,23 @@ impl Dashboard {
             );
         }
         controls = controls
-            .child(
+            .when(self.image_busy, |row| row.child(muted(self.t("画像を作成中…"))))
+            .when(!self.image_busy, |row| row.child(
                 button("image", 0, self.t("画像を保存"), false).on_click(cx.listener(
                     |state, _, window, cx| {
                         state.export_review(false, window, cx);
                         cx.notify();
                     },
                 )),
-            )
-            .child(
+            ))
+            .when(!self.image_busy, |row| row.child(
                 button("image", 1, self.t("画像をコピー"), false).on_click(cx.listener(
                     |state, _, window, cx| {
                         state.export_review(true, window, cx);
                         cx.notify();
                     },
                 )),
-            );
+            ));
         let mut body = column()
             .gap_5()
             .child(controls)
