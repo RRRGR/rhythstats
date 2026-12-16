@@ -183,7 +183,7 @@ fn read_image(path: &Path) -> Option<(&'static str, Vec<u8>)> {
         use std::os::windows::fs::OpenOptionsExt;
         options.custom_flags(0x00200000);
     }
-    let mut file = options.open(path).ok()?;
+    let file = options.open(path).ok()?;
     let meta = file.metadata().ok()?;
     if !meta.is_file() || meta.len() > 20_000_000 {
         return None;
@@ -196,17 +196,20 @@ fn read_image(path: &Path) -> Option<(&'static str, Vec<u8>)> {
         }
     }
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
+    file.take(20_000_001).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > 20_000_000 {
+        return None;
+    }
     Some((content_type, bytes))
 }
 fn serve(mut stream: TcpStream, snapshot: &RwLock<Snapshot>) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
-    let mut buf = [0u8; 4096];
-    let Ok(n) = stream.read(&mut buf) else {
+    let Some(request) =
+        crate::input_overlay::read_request_with_timeout(&mut stream, Duration::from_secs(2))
+    else {
         return;
     };
-    let req = String::from_utf8_lossy(&buf[..n]);
+    let req = String::from_utf8_lossy(&request);
     let mut parts = req.lines().next().unwrap_or("").split_whitespace();
     let method = parts.next().unwrap_or("");
     let path = parts.next().unwrap_or("");
@@ -349,7 +352,10 @@ mod tests {
             ("GET /image/../x HTTP/1.1\r\n\r\n", "404 Not Found"),
         ] {
             let mut s = TcpStream::connect(addr).unwrap();
-            s.write_all(req.as_bytes()).unwrap();
+            let (first, rest) = req.as_bytes().split_at(2);
+            s.write_all(first).unwrap();
+            thread::sleep(Duration::from_millis(20));
+            s.write_all(rest).unwrap();
             let mut r = String::new();
             s.read_to_string(&mut r).unwrap();
             assert!(r.contains(status));

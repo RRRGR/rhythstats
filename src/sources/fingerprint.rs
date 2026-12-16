@@ -225,6 +225,7 @@ pub fn source(config: &Config, source: Source) -> Option<String> {
             stamp.files(&path.parent()?.join("replays"), |_| true, |_, _| Some(()))?;
         }
         Source::Etterna => {
+            stamp.bytes(&[u8::from(config.etterna_local_time)]);
             if !config.etterna.as_os_str().is_empty() {
                 let profile =
                     super::etterna::profile_dir(&config.etterna, &config.etterna_profile)?;

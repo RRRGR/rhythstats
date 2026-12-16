@@ -156,7 +156,11 @@ fn read_source(
             running && config.djmax_capture,
         ),
         Source::Rizu => rizu::read(&config.rizu),
-        Source::Etterna => etterna::read(&config.etterna, &config.etterna_profile),
+        Source::Etterna => etterna::read(
+            &config.etterna,
+            &config.etterna_profile,
+            config.etterna_local_time,
+        ),
         Source::Sdvx if config.sdvx_mode == SdvxMode::Helper => sdvx::read(&config.sdvx_path),
         Source::Sdvx => Ok(Import::default()),
     }
@@ -398,6 +402,8 @@ fn changed_record_scopes(current: &Config, updated: &Config) -> BTreeSet<Source>
         .filter(|&source| {
             scope(current, source) != scope(updated, source)
                 || (source == Source::Sdvx && capture_scope(current) != capture_scope(updated))
+                || (source == Source::Etterna
+                    && current.etterna_local_time != updated.etterna_local_time)
         })
         .collect()
 }

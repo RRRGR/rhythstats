@@ -27,6 +27,8 @@ A rhythm game score viewer and stats tracker for Windows, macOS and Linux, built
 
 ## Download & Setup
 
+For Etterna profiles created outside Japan, set `"etterna_local_time": true` in `config.json` while RhythStats is closed, then restart. This interprets offset-less Etterna timestamps in the host's local time zone (including DST); the default preserves the original JST interpretation. Daily summaries still use JST. Ambiguous/nonexistent local timestamps are left undated. Profiles are limited to 256 MiB before and after decompression.
+
 ### macOS and Linux
 
 - On macOS, extract the `macOS-aarch64.app.zip` archive for Apple Silicon or `macOS-x86_64.app.zip` for Intel. Move `RhythStats.app` to Applications. The app is ad hoc signed and has no Apple notarization. Capture needs Screen Recording, Accessibility and Automation permissions. Live input needs Input Monitoring permission.
