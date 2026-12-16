@@ -389,6 +389,7 @@ pub struct Config {
     pub stats_bmz_rule: Option<BmzRule>,
     #[serde(default)]
     pub stats_bmz_input: Option<BmzInput>,
+    pub auto_review: bool,
     pub review_include_first: bool,
     pub review_sections: BTreeSet<ReviewSection>,
 }
@@ -451,6 +452,7 @@ impl Default for Config {
             stats_mode: String::new(),
             stats_bmz_rule: None,
             stats_bmz_input: None,
+            auto_review: false,
             review_include_first: true,
             review_sections: ReviewSection::ALL.into_iter().collect(),
         }

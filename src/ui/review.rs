@@ -128,7 +128,7 @@ impl Dashboard {
         cx.notify();
     }
 
-    fn select_review_date(&mut self, date: NaiveDate, cx: &mut Context<Self>) {
+    pub(super) fn select_review_date(&mut self, date: NaiveDate, cx: &mut Context<Self>) {
         self.date = date;
         self.select_session(None, cx);
     }
@@ -227,6 +227,8 @@ impl Dashboard {
         let mut body = column()
             .gap_5()
             .child(controls)
+            .child(self.review_date_controls(cx))
+            .child(self.activity_overview(cx))
             .when_some(self.image_status.clone(), |body, status| {
                 body.child(muted(status))
             })

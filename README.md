@@ -19,7 +19,10 @@ A rhythm game score viewer and stats tracker for Windows, macOS and Linux, built
 
 ## Features
 
-- **Daily Summary & PNG Export**: Aggregates plays by JST day (with optional cross-midnight session grouping) and exports/copies summary images.
+- **Daily Summary & PNG Export**: Aggregates plays by JST day (with optional cross-midnight session grouping) and exports/copies summary images. Includes 7/30/365-day activity views and direct date entry.
+- **History exploration**: Search titles and artists, filter mode/level/lamp and inclusive JST dates, sort records, jump to a page, or click a chart title to view its attempts. Narrow windows use compact cards.
+- **Keyboard shortcuts**: Ctrl/Cmd+F searches, Ctrl/Cmd+1–5 switches pages, F5 refreshes, and Esc leaves text-entry mode. Click a field to type or paste; press Enter to finish. Full IME composition and screen-reader support are not yet implemented.
+- **Review notifications**: Game exit no longer steals focus by default. Enable automatic review in Settings → General to restore the previous behavior. Settings are grouped into General, Games, Input and Diagnostics; initial setup can be completed without configuring every game.
 - **Play History & Difficulty Stats**: Tracks per-chart bests, average minimum miss rates, and clear lamp distributions (including BMS Satellite / Stella / NEW GENERATION and KSM OS/US v5 tables).
 - **Keystroke & Playtime Tracking**: Estimates keystrokes and playtime from replays/logs, or measures live raw inputs from keyboards and controllers in the background.
 - **Streaming & Integrations**: Generates OBS browser source HTML files, serves a local input overlay, switches OBS scenes, posts results to Discord, and hosts a LAN mobile view.
@@ -27,7 +30,7 @@ A rhythm game score viewer and stats tracker for Windows, macOS and Linux, built
 
 ## Download & Setup
 
-For Etterna profiles created outside Japan, set `"etterna_local_time": true` in `config.json` while RhythStats is closed, then restart. This interprets offset-less Etterna timestamps in the host's local time zone (including DST); the default preserves the original JST interpretation. Daily summaries still use JST. Ambiguous/nonexistent local timestamps are left undated. Profiles are limited to 256 MiB before and after decompression.
+For Etterna profiles created outside Japan, enable the local-time option in Settings → Games → Etterna (equivalent to `"etterna_local_time": true` in `config.json`). This interprets offset-less Etterna timestamps in the host's local time zone (including DST); the default preserves the original JST interpretation. Daily summaries still use JST. Ambiguous/nonexistent local timestamps are left undated. Profiles are limited to 256 MiB before and after decompression.
 
 ### macOS and Linux
 
