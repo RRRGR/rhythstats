@@ -142,6 +142,11 @@ impl Language {
 
 // Columns: English, Korean, Simplified Chinese, Traditional Chinese (Hong Kong), Swedish, Russian.
 const CATALOG: &[(&str, [&str; 6])] = &[
+    ("CSV を出力中…", ["Exporting CSV…","CSV 내보내는 중…","正在导出 CSV…","正在匯出 CSV…","Exporterar CSV…","Экспорт CSV…"]),
+    ("カレンダー", ["Calendar","달력","日历","日曆","Kalender","Календарь"]),
+    ("最多プレー数", ["Peak daily plays","최대 일일 플레이","单日最多游玩","單日最多遊玩","Flest spel per dag","Максимум игр за день"]),
+    ("次へ", ["Next","다음","下一步","下一步","Nästa","Далее"]),
+    ("後で設定", ["Set up later","나중에 설정","稍后设置","稍後設定","Konfigurera senare","Настроить позже"]),
     ("すべての譜面", ["All charts","모든 채보","所有谱面","所有譜面","Alla banor","Все карты"]),
     ("クリアランプ", ["Clear lamp","클리어 램프","通关状态","通關狀態","Clear-status","Статус прохождения"]),
     ("新しい振り返りがあります。", ["A new review is available.","새 리뷰가 있습니다.","有新的回顾。","有新的回顧。","En ny översikt finns.","Доступен новый обзор."]),

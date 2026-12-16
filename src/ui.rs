@@ -99,6 +99,9 @@ struct Dashboard {
     last_input_display: Option<(u64, Option<String>, Option<String>, NaiveDate)>,
     tab: Tab,
     initial_setup: bool,
+    setup_step: u8,
+    calendar_open: bool,
+    calendar_month: NaiveDate,
     section: explore::Section,
     focus: FocusHandle,
     editing: Option<explore::Field>,
@@ -151,6 +154,9 @@ struct Dashboard {
     image_status: Option<String>,
     image_busy: bool,
     image_copy: bool,
+    csv_busy: bool,
+    csv_results: Receiver<Result<(), String>>,
+    csv_sender: Sender<Result<(), String>>,
 }
 
 impl Drop for Dashboard {
@@ -209,6 +215,7 @@ impl Dashboard {
         };
         let (commands, updates, worker_thread) = worker::start(config.clone());
         let (image_sender, image_results) = std::sync::mpsc::channel();
+        let (csv_sender, csv_results) = std::sync::mpsc::channel();
         cx.spawn_in(window, async move |this, cx| loop {
             cx.background_executor()
                 .timer(Duration::from_millis(300))
@@ -232,6 +239,9 @@ impl Dashboard {
                 Tab::Review
             },
             initial_setup,
+            setup_step: 0,
+            calendar_open: false,
+            calendar_month: today(),
             section: if initial_setup { explore::Section::Games } else { explore::Section::General },
             focus,
             editing: None,
@@ -288,6 +298,9 @@ impl Dashboard {
             image_status: None,
             image_busy: false,
             image_copy: false,
+            csv_busy: false,
+            csv_results,
+            csv_sender,
         }
     }
 
@@ -337,6 +350,14 @@ impl Dashboard {
                             .format("画像を作成できませんでした: {error}", &[("error", &error)]),
                     );
                 }
+            }
+            received = true;
+        }
+        while let Ok(result) = self.csv_results.try_recv() {
+            self.csv_busy = false;
+            match result {
+                Ok(()) => self.feedback = Some(self.t("CSV を保存しました。").into()),
+                Err(error) => self.ui_error = Some(error),
             }
             received = true;
         }
@@ -636,33 +657,13 @@ impl Dashboard {
                                 cx.notify();
                             })),
                     )
-                    .child(button("sdvx-csv", 0, self.t("CSV を出力"), false).on_click(
-                        cx.listener(|state, _, window, cx| {
-                            let prompt = cx.prompt_for_paths(PathPromptOptions {
-                                files: false,
-                                directories: true,
-                                multiple: false,
-                                prompt: Some(state.t("フォルダーを選択").into()),
-                            });
-                            cx.spawn_in(window, async move |this, cx| {
-                                if let Ok(Ok(Some(paths))) = prompt.await {
-                                    if let Some(path) = paths.into_iter().next() {
-                                        let _ = this.update_in(cx, |state, _, cx| {
-                                            match sdvx_reports::export(&path, &state.data.plays) {
-                                                Ok(()) => {
-                                                    state.ui_error = None;
-                                                    state.feedback = Some(state.t("CSV を保存しました。").into());
-                                                }
-                                                Err(e) => state.ui_error = Some(format!("CSV: {e:#}")),
-                                            }
-                                            cx.notify();
-                                        });
-                                    }
-                                }
-                            })
-                            .detach();
-                        }),
-                    )),
+                    .child(if self.csv_busy {
+                        muted(self.t("CSV を出力中…"))
+                    } else {
+                        div().child(button("sdvx-csv", 0, self.t("CSV を出力"), false).on_click(
+                            cx.listener(|state, _, window, cx| state.export_csv(window, cx)),
+                        ))
+                    }),
             )
             .child(muted(self.t("対象譜面の上位 50 件を合計します。")))
             .child(self.sdvx_controls(cx))
@@ -701,6 +702,38 @@ impl Dashboard {
         }
         body.child(pagination(page, pages, false, self.config.language, cx))
     }
+    fn export_csv(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.csv_busy { return; }
+        self.csv_busy = true;
+        self.feedback = None;
+        let plays = self.data.plays.clone();
+        let sender = self.csv_sender.clone();
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: false, directories: true, multiple: false,
+            prompt: Some(self.t("フォルダーを選択").into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            match prompt.await {
+                Ok(Ok(Some(paths))) if !paths.is_empty() => {
+                    let path = paths.into_iter().next().unwrap();
+                    std::thread::spawn(move || {
+                        let _ = sender.send(sdvx_reports::export(&path, &plays).map_err(|e| format!("CSV: {e:#}")));
+                    });
+                }
+                result => {
+                    let _ = this.update_in(cx, |state, _, cx| {
+                        state.csv_busy = false;
+                        if let Ok(Err(error)) = result {
+                            state.ui_error = Some(format!("CSV: {error}"));
+                        }
+                        cx.notify();
+                    });
+                }
+            }
+        }).detach();
+        cx.notify();
+    }
+
     fn export_image(
         &mut self,
         data: ImageData,
@@ -1174,7 +1207,8 @@ impl Dashboard {
             .child(
                 row()
                     .gap_2()
-                    .child(
+                    .when(self.image_busy, |row| row.child(muted(self.t("画像を作成中…"))))
+                    .when(!self.image_busy, |row| row.child(
                         button("stats-image", 0, self.t("画像を保存"), false).on_click(
                             cx.listener({
                                 let table = table_name.clone();
@@ -1185,15 +1219,15 @@ impl Dashboard {
                                 }
                             }),
                         ),
-                    )
-                    .child(
+                    ))
+                    .when(!self.image_busy, |row| row.child(
                         button("stats-image", 1, self.t("画像をコピー"), false).on_click(
                             cx.listener(move |state, _, window, cx| {
                                 state.export_statistics(true, &table_name, &mode_name, window, cx);
                                 cx.notify();
                             }),
                         ),
-                    ),
+                    )),
             )
             .when_some(self.image_status.clone(), |body, status| {
                 body.child(muted(status))

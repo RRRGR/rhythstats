@@ -257,7 +257,51 @@ impl Dashboard {
     }
 
     pub(super) fn review_date_controls(&self, cx: &mut Context<Self>) -> Div {
-        row().flex_wrap().gap_2().child(self.field(Field::Review, "日付 YYYY-MM-DD", cx))
+        use chrono::Datelike;
+        let mut body = column().gap_2().child(row().flex_wrap().gap_2()
+            .child(self.field(Field::Review, "日付 YYYY-MM-DD", cx))
+            .child(button("calendar", 0, self.t("カレンダー"), self.calendar_open).on_click(cx.listener(|state, _, _, cx| {
+                state.calendar_open = !state.calendar_open;
+                state.calendar_month = state.date;
+                cx.notify();
+            }))));
+        if !self.calendar_open { return body; }
+        let month = self.calendar_month.with_day(1).unwrap_or(self.calendar_month);
+        let mut card = panel().p_3().gap_2().child(row().gap_2()
+            .child(button("calendar-month", 0, "‹", false).on_click(cx.listener(move |state, _, _, cx| {
+                state.calendar_month = month.checked_sub_months(chrono::Months::new(1)).unwrap_or(month);
+                cx.notify();
+            })))
+            .child(div().child(month.format("%Y/%m").to_string()))
+            .child(button("calendar-month", 1, "›", false).on_click(cx.listener(move |state, _, _, cx| {
+                if let Some(next) = month.checked_add_months(chrono::Months::new(1)).filter(|next| *next <= today()) {
+                    state.calendar_month = next;
+                }
+                cx.notify();
+            }))));
+        let dates: BTreeSet<_> = self.data.plays.iter().filter(|p| p.kind == Kind::Attempt && self.filter.matches(p.source))
+            .filter_map(|p| p.at.and_then(japan_time).map(|time| time.date_naive())).collect();
+        card = card.child(row().gap_1().children(["Mo","Tu","We","Th","Fr","Sa","Su"].map(|day| muted(day).w(px(44.)).text_center())));
+        let offset = month.weekday().num_days_from_monday();
+        for week in 0..6u32 {
+            card = card.child(row().gap_1().children((0..7u32).map(|weekday| {
+                let slot = week * 7 + weekday;
+                let day = slot.checked_sub(offset).and_then(|i| month.checked_add_days(chrono::Days::new(u64::from(i))))
+                    .filter(|day| day.month() == month.month());
+                match day {
+                    Some(day) if day <= today() => div().w(px(44.)).child(button("calendar-day", slot as usize,
+                        format!("{}{}", day.day(), if dates.contains(&day) { "·" } else { "" }), day == self.date)
+                        .on_click(cx.listener(move |state, _, _, cx| {
+                            state.select_review_date(day, cx);
+                            state.calendar_open = false;
+                        }))),
+                    Some(day) => muted(day.day().to_string()).w(px(44.)).text_center(),
+                    None => div().w(px(44.)),
+                }
+            })));
+        }
+        body = body.child(card);
+        body
     }
 
     pub(super) fn activity_overview(&self, cx: &mut Context<Self>) -> Div {
@@ -281,20 +325,68 @@ impl Dashboard {
             .child(muted(self.t("日次プレー数")))
             .child(row().flex_wrap().gap_1().children((0..self.activity_days).filter_map(|i| start.checked_add_days(chrono::Days::new(u64::from(i)))).map(|day| {
                 let n = counts.get(&day).copied().unwrap_or(0);
-                div().w(px(if self.activity_days == 365 { 10. } else { 22. })).h(px(22.))
+                div().id(("activity-day", day.signed_duration_since(start).num_days() as usize))
+                    .w(px(if self.activity_days == 365 { 10. } else { 22. })).h(px(22.))
                     .rounded_sm().bg(if n == 0 { LINE.color() } else if n * 2 >= peak { ACCENT.color() } else { ACTIVE.color() })
+                    .cursor_pointer().on_click(cx.listener(move |state, _, _, cx| {
+                        state.select_review_date(day, cx);
+                    }))
             })))
+            .child(muted(format!("{} — {} · {}: {peak}", start.format("%Y/%m/%d"), end.format("%Y/%m/%d"), self.t("最多プレー数"))))
+            .when(self.activity_days <= 30, |body| body.child(column().gap_1().children(
+                (0..self.activity_days).filter_map(|i| start.checked_add_days(chrono::Days::new(u64::from(i)))).map(|day| {
+                    let n = counts.get(&day).copied().unwrap_or(0);
+                    row().gap_2().child(muted(day.format("%m/%d").to_string()).w(px(48.)))
+                        .child(div().flex_1().h(px(8.)).bg(LINE.color())
+                            .child(div().h_full().w(relative(n as f32 / peak.max(1) as f32)).bg(ACCENT.color())))
+                        .child(muted(n.to_string()).w(px(48.)).text_right())
+                })
+            )))
     }
 
     pub(super) fn settings_navigation(&self, cx: &mut Context<Self>) -> Div {
+        if self.initial_setup {
+            return panel().p_3().gap_2()
+                .child(div().child(format!("{}/3 · {}", self.setup_step + 1, self.t(match self.setup_step {
+                    0 => "ゲーム管理", 1 => "システム診断", _ => "完了"
+                }))))
+                .child(row().flex_wrap().gap_2()
+                    .when(self.setup_step > 0, |row| row.child(button("setup-back", 0, "‹", false).on_click(cx.listener(|state, _, _, cx| {
+                        state.setup_step -= 1;
+                        state.section = if state.setup_step == 0 { Section::Games } else { Section::Diagnostics };
+                        cx.notify();
+                    }))))
+                    .child(button("setup-next", 0, self.t(if self.setup_step == 2 { "完了" } else { "次へ" }), false).on_click(cx.listener(|state, _, _, cx| {
+                        if state.setup_step == 2 {
+                            if let Err(error) = worker::save_config(&state.config) {
+                                state.ui_error = Some(format!("{error:#}"));
+                            } else {
+                                state.initial_setup = false;
+                                state.open_today_review();
+                            }
+                        } else {
+                            state.setup_step += 1;
+                            state.section = Section::Diagnostics;
+                            if state.setup_step == 1 { state.request_refresh(); }
+                        }
+                        cx.notify();
+                    })))
+                    .child(button("setup-skip", 0, self.t("後で設定"), false).on_click(cx.listener(|state, _, _, cx| {
+                        if let Err(error) = worker::save_config(&state.config) {
+                            state.ui_error = Some(format!("{error:#}"));
+                        } else {
+                            state.initial_setup = false;
+                            state.open_today_review();
+                        }
+                        cx.notify();
+                    }))));
+        }
         column().gap_2().child(row().flex_wrap().gap_2().children([
             (Section::General, "一般"), (Section::Games, "ゲーム管理"),
             (Section::Input, "入力計測・配信"), (Section::Diagnostics, "システム診断")
         ].into_iter().enumerate().map(|(i,(section,label))| {
             button("settings-section", i, self.t(label), self.section == section).on_click(cx.listener(move |state,_,_,cx| { state.section = section; cx.notify(); }))
-        }))).when(self.initial_setup, |body| body.child(button("finish-setup", 0, self.t("完了"), false).on_click(cx.listener(|state,_,_,cx| {
-            state.initial_setup = false; state.open_today_review(); cx.notify();
-        }))))
+        })))
     }
 
     pub(super) fn review_setting(&self, cx: &mut Context<Self>) -> Div {
