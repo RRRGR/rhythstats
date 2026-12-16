@@ -36,6 +36,7 @@ impl Dashboard {
         self.date = today();
         self.review_session = None;
         self.filter = Filter::All;
+        self.history_chart = None;
         self.review_pending = false;
     }
 
@@ -242,7 +243,7 @@ impl Dashboard {
             .child(self.sort_controls(false, cx))
             .child(row().flex_wrap().gap_2()
                 .child(button("pb-only", 0, self.t("自己ベスト更新のみ"), self.history_best_only).on_click(cx.listener(|state, _, _, cx| { state.history_best_only = !state.history_best_only; state.page = 0; cx.notify(); })))
-                .child(button("compact", 0, self.t("コンパクト表示"), self.compact_history || self.narrow_window).on_click(cx.listener(|state, _, _, cx| { state.compact_history = !state.compact_history; cx.notify(); })))
+                .when(!self.narrow_window, |body| body.child(button("compact", 0, self.t("コンパクト表示"), self.compact_history).on_click(cx.listener(|state, _, _, cx| { state.compact_history = !state.compact_history; cx.notify(); }))))
                 .child(self.field(Field::Page, "ページ番号", cx)))
             .when(self.editing.is_some(), |body| body.child(muted(self.t("入力して Enter で確定"))))
     }

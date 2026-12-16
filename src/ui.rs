@@ -329,7 +329,7 @@ impl Dashboard {
                         .to_owned(),
                     );
                 }
-                Ok(false) => {}
+                Ok(false) => { self.image_status = None; }
                 Err(error) => {
                     self.image_status = Some(
                         self.config
@@ -494,6 +494,9 @@ impl Dashboard {
                                         state.save_settings();
                                     }
                                 } else {
+                                    if state.filter != filter {
+                                        state.history_chart = None;
+                                    }
                                     state.filter = filter;
                                     state.page = 0;
                                 }
