@@ -3,9 +3,14 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Section { General, Games, Input, Diagnostics }
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Field { History, Sdvx, From, To, Review, Page }
+pub(super) enum Field { History, Sdvx, From, To, Review, Page, Mode, Level, Lamp }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sort { Recent, Score, Level, Title, Vf }
+
+fn contains_filter(value: &str, query: &str) -> bool {
+    let query = query.trim().to_lowercase();
+    query.is_empty() || value.to_lowercase().contains(&query)
+}
 
 fn parse_date(value: &str) -> Option<NaiveDate> {
     NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").ok()
@@ -51,6 +56,9 @@ impl Dashboard {
             Field::To => &self.to_date,
             Field::Review => &self.review_date_input,
             Field::Page => &self.page_input,
+            Field::Mode => &self.history_mode,
+            Field::Level => &self.history_level,
+            Field::Lamp => &self.history_lamp,
         }
     }
 
@@ -62,6 +70,9 @@ impl Dashboard {
             Field::To => &mut self.to_date,
             Field::Review => &mut self.review_date_input,
             Field::Page => &mut self.page_input,
+            Field::Mode => &mut self.history_mode,
+            Field::Level => &mut self.history_level,
+            Field::Lamp => &mut self.history_lamp,
         }
     }
 
@@ -150,7 +161,19 @@ impl Dashboard {
         let matches = query.is_empty() || [&play.title, &play.artist, &play.mode, &play.level, &play.variant]
             .iter().any(|value| value.to_lowercase().contains(&query))
             || play.lamp.as_ref().is_some_and(|lamp| lamp.name.to_lowercase().contains(&query));
-        matches && date_matches(play.at, parse_date(&self.from_date), parse_date(&self.to_date))
+        let from = parse_date(&self.from_date);
+        let to = parse_date(&self.to_date);
+        if (!self.from_date.trim().is_empty() && from.is_none())
+            || (!self.to_date.trim().is_empty() && to.is_none())
+            || from.zip(to).is_some_and(|(a,b)| a > b) {
+            return false;
+        }
+        matches
+            && self.history_chart.as_ref().is_none_or(|(source, id, _)| *source == play.source && id == &play.chart)
+            && contains_filter(&play.mode, &self.history_mode)
+            && contains_filter(&play.level, &self.history_level)
+            && contains_filter(play.lamp.as_ref().map_or("", |lamp| lamp.name.as_str()), &self.history_lamp)
+            && date_matches(play.at, from, to)
     }
 
     fn sort_controls(&self, sdvx: bool, cx: &mut Context<Self>) -> Div {
@@ -167,6 +190,31 @@ impl Dashboard {
         }))
     }
 
+    pub(super) fn chart_link(&self, play: &Play, list_id: usize, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let source = play.source;
+        let chart = play.chart.clone();
+        let title = play.title.clone();
+        div().id(("chart-history", list_id * 100_000 + index))
+            .cursor_pointer().text_color(ACCENT.color())
+            .hover(|item| item.bg(LINE.color()))
+            .child(chart_title(play, self.config.language))
+            .on_click(cx.listener(move |state, _, _, cx| {
+                state.switch_tab(Tab::History);
+                state.filter = Filter::Game(source);
+                state.bmz_history = BmzFilter::default();
+                state.history_query.clear();
+                state.history_mode.clear();
+                state.history_level.clear();
+                state.history_lamp.clear();
+                state.from_date.clear();
+                state.to_date.clear();
+                state.history_best_only = false;
+                state.only_attempts = true;
+                state.history_chart = Some((source, chart.clone(), title.clone()));
+                cx.notify();
+            }))
+    }
+
     pub(super) fn history_controls(&self, cx: &mut Context<Self>) -> Div {
         let invalid = (!self.from_date.is_empty() && parse_date(&self.from_date).is_none())
             || (!self.to_date.is_empty() && parse_date(&self.to_date).is_none())
@@ -177,9 +225,20 @@ impl Dashboard {
                 .child(self.field(Field::From, "開始日 YYYY-MM-DD", cx))
                 .child(self.field(Field::To, "終了日 YYYY-MM-DD", cx))
                 .child(button("clear-explore", 0, self.t("クリア"), false).on_click(cx.listener(|state, _, _, cx| {
-                    state.history_query.clear(); state.from_date.clear(); state.to_date.clear(); state.history_best_only = false; state.editing = None; state.page = 0; cx.notify();
+                    state.history_query.clear(); state.from_date.clear(); state.to_date.clear(); state.history_mode.clear(); state.history_level.clear(); state.history_lamp.clear(); state.history_chart = None; state.history_best_only = false; state.editing = None; state.page = 0; cx.notify();
                 }))))
             .when(invalid, |body| body.child(muted(self.t("日付を確認してください。"))))
+            .child(row().flex_wrap().gap_2()
+                .child(self.field(Field::Mode, "モード", cx))
+                .child(self.field(Field::Level, "難易度", cx))
+                .child(self.field(Field::Lamp, "クリアランプ", cx)))
+            .when_some(self.history_chart.as_ref(), |body, (_, _, title)| body.child(
+                row().flex_wrap().gap_2().child(muted(title.clone()))
+                    .child(button("clear-chart", 0, self.t("すべての譜面"), false).on_click(cx.listener(|state, _, _, cx| {
+                        state.history_chart = None;
+                        state.page = 0;
+                        cx.notify();
+                    })))))
             .child(self.sort_controls(false, cx))
             .child(row().flex_wrap().gap_2()
                 .child(button("pb-only", 0, self.t("自己ベスト更新のみ"), self.history_best_only).on_click(cx.listener(|state, _, _, cx| { state.history_best_only = !state.history_best_only; state.page = 0; cx.notify(); })))
@@ -260,6 +319,13 @@ impl Dashboard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn filters_are_case_insensitive_and_empty_is_unrestricted() {
+        assert!(contains_filter("EXH", " exh "));
+        assert!(contains_filter("", ""));
+        assert!(!contains_filter("EXH", "MXM"));
+    }
+
     #[test]
     fn inclusive_jst_dates_and_unknown_time() {
         let day = parse_date("2026-12-16").unwrap();

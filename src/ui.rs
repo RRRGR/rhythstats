@@ -103,6 +103,10 @@ struct Dashboard {
     focus: FocusHandle,
     editing: Option<explore::Field>,
     history_query: String,
+    history_mode: String,
+    history_level: String,
+    history_lamp: String,
+    history_chart: Option<(Source, String, String)>,
     sdvx_query: String,
     from_date: String,
     to_date: String,
@@ -232,6 +236,10 @@ impl Dashboard {
             focus,
             editing: None,
             history_query: String::new(),
+            history_mode: String::new(),
+            history_level: String::new(),
+            history_lamp: String::new(),
+            history_chart: None,
             sdvx_query: String::new(),
             from_date: String::new(),
             to_date: String::new(),
@@ -876,13 +884,13 @@ impl Dashboard {
         if self.compact_history || self.narrow_window {
             return column().gap_2()
                 .when(!grouped, |body| body.child(pagination(page, pages, false, self.config.language, cx)))
-                .children(visible.iter().map(|play| {
+                .children(visible.iter().enumerate().map(|(index, play)| {
                     let update = updates.and_then(|items| items.iter().find(|item| std::ptr::eq(item.play, *play)));
                     let cells = play_cells(play, update, self.config.language);
                     let at = play.at.and_then(japan_time).map_or_else(|| "—".into(), |time| time.format("%Y/%m/%d %H:%M JST").to_string());
                     panel().p_3().gap_2()
                         .child(muted(format!("{at} · {} · {} · {}", play.source.label(), play.mode, play.level)))
-                        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(chart_title(play, self.config.language)))
+                        .child(self.chart_link(play, list_id, index, cx))
                         .child(muted(format!("{} · {} · {}", play.artist, self.t(play.kind.label()), play.options)))
                         .child(row().flex_wrap().gap_3().children(cells.into_iter().zip(["スコア", "クリア", "ミス数"]).map(|((value, change), label)| {
                             column().child(muted(self.t(label))).child(div().child(value)).when_some(change, |cell, change| cell.child(muted(change)))
@@ -938,7 +946,7 @@ impl Dashboard {
                                             }),
                                     ),
                             )
-                            .children(visible.iter().map(|play| {
+                            .children(visible.iter().enumerate().map(|(index, play)| {
                                 let at = play.at.and_then(japan_time).map_or_else(
                                     || "—".to_owned(),
                                     |time| {
@@ -986,7 +994,7 @@ impl Dashboard {
                                 let mut details = column()
                                     .min_w_0()
                                     .flex_1()
-                                    .child(div().child(chart_title(play, lang)))
+                                    .child(self.chart_link(play, list_id, index, cx))
                                     .child(muted(metadata).truncate());
                                 let options = if !play.options.is_empty() {
                                     &play.options

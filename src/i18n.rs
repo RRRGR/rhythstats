@@ -142,6 +142,8 @@ impl Language {
 
 // Columns: English, Korean, Simplified Chinese, Traditional Chinese (Hong Kong), Swedish, Russian.
 const CATALOG: &[(&str, [&str; 6])] = &[
+    ("すべての譜面", ["All charts","모든 채보","所有谱面","所有譜面","Alla banor","Все карты"]),
+    ("クリアランプ", ["Clear lamp","클리어 램프","通关状态","通關狀態","Clear-status","Статус прохождения"]),
     ("新しい振り返りがあります。", ["A new review is available.","새 리뷰가 있습니다.","有新的回顾。","有新的回顧。","En ny översikt finns.","Доступен новый обзор."]),
     ("閉じる", ["Close","닫기","关闭","關閉","Stäng","Закрыть"]),
     ("設定を保存しました。", ["Settings saved.","설정을 저장했습니다.","设置已保存。","設定已儲存。","Inställningar sparade.","Настройки сохранены."]),
