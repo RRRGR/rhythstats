@@ -204,6 +204,10 @@ fn combine_sdvx(imported: &mut Vec<Play>, captured: Vec<Play>) {
         }
     }
     for play in captured {
+        if play.kind != Kind::Attempt {
+            imported.push(play);
+            continue;
+        }
         if let Some((at, choices)) = play
             .at
             .zip(timestamps.get_mut(&(play.chart.clone(), play.score)))
@@ -449,6 +453,9 @@ fn load_saved(
                                 continue;
                             }
                         }
+                    }
+                    if source == Source::Djmax {
+                        djmax::deduplicate_observations(&mut plays);
                     }
                     entry.insert((plays, charts));
                 }
@@ -949,6 +956,22 @@ pub fn check_imports() -> Result<()> {
 #[cfg(test)]
 mod mode_tests {
     use super::*;
+
+    #[test]
+    fn sdvx_selection_does_not_consume_attempt_match() -> Result<()> {
+        let attempt: Play = serde_json::from_value(serde_json::json!({
+            "source":"Sdvx","id":"helper","chart":"abc","title":"Song","artist":"",
+            "mode":"EXH","level":"18","variant":"","at":100,"score":9000000,"kind":"Attempt"
+        }))?;
+        let selection = Play { id: "selection".into(), kind: Kind::Snapshot, ..attempt.clone() };
+        let capture = Play { id: "capture".into(), ..attempt.clone() };
+        let mut imported = vec![attempt];
+        combine_sdvx(&mut imported, vec![selection, capture]);
+        assert_eq!(imported.len(), 2);
+        assert!(imported.iter().any(|play| play.kind == Kind::Snapshot));
+        assert_eq!(imported.iter().filter(|play| play.kind == Kind::Attempt).count(), 1);
+        Ok(())
+    }
 
     #[test]
     fn source_cache_invalidates_only_changed_source() -> Result<()> {
