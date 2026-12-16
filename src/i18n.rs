@@ -142,6 +142,23 @@ impl Language {
 
 // Columns: English, Korean, Simplified Chinese, Traditional Chinese (Hong Kong), Swedish, Russian.
 const CATALOG: &[(&str, [&str; 6])] = &[
+    ("配信設定を読み込めません。JSON ファイルを確認してください。", ["Cannot load streaming settings. Check JSON files.","방송 설정을 읽을 수 없습니다. JSON 파일을 확인하세요.","无法读取直播设置，请检查 JSON 文件。","無法讀取直播設定，請檢查 JSON 檔案。","Kan inte läsa sändningsinställningar. Kontrollera JSON-filer.","Не удалось загрузить настройки трансляции. Проверьте JSON."]),
+    ("配信設定を再読み込み（未保存の変更を破棄）", ["Reload streaming settings (discard unsaved edits)","방송 설정 다시 읽기 (미저장 변경 취소)","重新加载直播设置（丢弃未保存修改）","重新載入直播設定（捨棄未儲存修改）","Läs om sändningsinställningar (kasta ändringar)","Перезагрузить настройки (отменить несохранённые)"]),
+    ("設定フォルダーを開く", ["Open settings folder","설정 폴더 열기","打开设置文件夹","開啟設定資料夾","Öppna inställningsmapp","Открыть папку настроек"]),
+    ("OBS アドレス (host:port)", ["OBS address (host:port)","OBS 주소 (host:port)","OBS 地址 (host:port)","OBS 位址 (host:port)","OBS-adress (host:port)","Адрес OBS (host:port)"]),
+    ("スマホ表示 (IP:port、空欄で無効)", ["Mobile viewer (IP:port; empty disables)","모바일 뷰어 (IP:port, 비우면 비활성화)","手机查看 (IP:port，留空禁用)","手機檢視 (IP:port，留空停用)","Mobilvy (IP:port; tomt inaktiverar)","Мобильный просмотр (IP:port; пусто — выкл.)"]),
+    ("OBS オーバーレイ", ["OBS overlay","OBS 오버레이","OBS 叠加层","OBS 疊加層","OBS-overlay","Оверлей OBS"]),
+    ("Discord 投稿", ["Discord uploads","Discord 업로드","Discord 上传","Discord 上傳","Discord-uppladdning","Публикация в Discord"]),
+    ("LAN は信頼できるネットワーク内のみ。認証情報は環境変数で設定します。", ["Trusted LAN only. Set credentials through environment variables.","신뢰할 수 있는 LAN만 사용하세요. 인증 정보는 환경 변수로 설정합니다.","仅限可信 LAN。通过环境变量设置凭据。","僅限可信 LAN。透過環境變數設定憑證。","Endast betrodda LAN. Ange uppgifter via miljövariabler.","Только доверенная LAN. Учётные данные — через переменные среды."]),
+    ("SDVX 配信設定を保存", ["Save SDVX streaming settings","SDVX 방송 설정 저장","保存 SDVX 直播设置","儲存 SDVX 直播設定","Spara SDVX-sändningsinställningar","Сохранить настройки SDVX"]),
+    ("詳細 JSON 設定", ["Advanced JSON settings","고급 JSON 설정","高级 JSON 设置","進階 JSON 設定","Avancerade JSON-inställningar","Расширенные настройки JSON"]),
+    ("OBS ホスト", ["OBS host","OBS 호스트","OBS 主机","OBS 主機","OBS-värd","Хост OBS"]),
+    ("OBS ポート", ["OBS port","OBS 포트","OBS 端口","OBS 連接埠","OBS-port","Порт OBS"]),
+    ("OBS 監視ソース", ["OBS monitor source","OBS 모니터 소스","OBS 监控源","OBS 監控來源","OBS-övervakningskälla","Источник OBS"]),
+    ("終了時に共有文を開く", ["Open share draft on exit","종료 시 공유 글 열기","退出时打开分享草稿","退出時開啟分享草稿","Öppna delningsutkast vid avslut","Открыть черновик при выходе"]),
+    ("oraja 配信設定を保存", ["Save oraja streaming settings","oraja 방송 설정 저장","保存 oraja 直播设置","儲存 oraja 直播設定","Spara oraja-sändningsinställningar","Сохранить настройки oraja"]),
+    ("認証情報の設定状態", ["Credential configuration status","인증 정보 설정 상태","凭据配置状态","憑證設定狀態","Status för autentisering","Статус учётных данных"]),
+    ("設定済み", ["Configured","설정됨","已配置","已設定","Konfigurerat","Настроено"]),
     ("CSV を出力中…", ["Exporting CSV…","CSV 내보내는 중…","正在导出 CSV…","正在匯出 CSV…","Exporterar CSV…","Экспорт CSV…"]),
     ("カレンダー", ["Calendar","달력","日历","日曆","Kalender","Календарь"]),
     ("最多プレー数", ["Peak daily plays","최대 일일 플레이","单日最多游玩","單日最多遊玩","Flest spel per dag","Максимум игр за день"]),

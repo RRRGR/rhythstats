@@ -1,9 +1,9 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Section { General, Games, Input, Diagnostics }
+pub(super) enum Section { General, Games, Input, Diagnostics, Streaming }
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Field { History, Sdvx, From, To, Review, Page, Mode, Level, Lamp }
+pub(super) enum Field { History, Sdvx, From, To, Review, Page, Mode, Level, Lamp, ObsAddress, MobileBind, OrajaHost, OrajaPort, MonitorSource }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Sort { Recent, Score, Level, Title, Vf }
 
@@ -61,6 +61,11 @@ impl Dashboard {
             Field::Mode => &self.history_mode,
             Field::Level => &self.history_level,
             Field::Lamp => &self.history_lamp,
+            Field::ObsAddress => &self.stream_settings.as_ref().expect("streaming draft").obs_address,
+            Field::MobileBind => &self.stream_settings.as_ref().expect("streaming draft").mobile_bind,
+            Field::OrajaHost => &self.stream_settings.as_ref().expect("streaming draft").oraja_host,
+            Field::OrajaPort => &self.stream_settings.as_ref().expect("streaming draft").oraja_port,
+            Field::MonitorSource => &self.stream_settings.as_ref().expect("streaming draft").monitor_source,
         }
     }
 
@@ -75,10 +80,15 @@ impl Dashboard {
             Field::Mode => &mut self.history_mode,
             Field::Level => &mut self.history_level,
             Field::Lamp => &mut self.history_lamp,
+            Field::ObsAddress => &mut self.stream_settings.as_mut().expect("streaming draft").obs_address,
+            Field::MobileBind => &mut self.stream_settings.as_mut().expect("streaming draft").mobile_bind,
+            Field::OrajaHost => &mut self.stream_settings.as_mut().expect("streaming draft").oraja_host,
+            Field::OrajaPort => &mut self.stream_settings.as_mut().expect("streaming draft").oraja_port,
+            Field::MonitorSource => &mut self.stream_settings.as_mut().expect("streaming draft").monitor_source,
         }
     }
 
-    fn field(&self, field: Field, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn field(&self, field: Field, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         let value = self.value(field);
         let active = self.editing == Some(field);
         let text = if value.is_empty() { self.t(label).to_owned() } else { value.to_owned() };
@@ -133,6 +143,7 @@ impl Dashboard {
                 Tab::History => &[Field::History, Field::From, Field::To, Field::Mode, Field::Level, Field::Lamp, Field::Page],
                 Tab::Sdvx => &[Field::Sdvx, Field::Page],
                 Tab::Review => &[Field::Review],
+                Tab::Settings if self.section == Section::Streaming && self.stream_settings.is_some() => &[Field::ObsAddress, Field::MobileBind, Field::OrajaHost, Field::OrajaPort, Field::MonitorSource],
                 _ => &[],
             };
             if !fields.is_empty() {
@@ -417,9 +428,9 @@ impl Dashboard {
         }
         column().gap_2().child(row().flex_wrap().gap_2().children([
             (Section::General, "一般"), (Section::Games, "ゲーム管理"),
-            (Section::Input, "入力計測・配信"), (Section::Diagnostics, "システム診断")
+            (Section::Input, "入力計測・配信"), (Section::Diagnostics, "システム診断"), (Section::Streaming, "配信・スマホ表示の設定")
         ].into_iter().enumerate().map(|(i,(section,label))| {
-            button("settings-section", i, self.t(label), self.section == section).on_click(cx.listener(move |state,_,_,cx| { state.section = section; cx.notify(); }))
+            button("settings-section", i, self.t(label), self.section == section).on_click(cx.listener(move |state,_,_,cx| { state.editing = None; state.text_marked = None; if section == Section::Streaming { state.open_streaming(); } else { state.section = section; } cx.notify(); }))
         })))
     }
 

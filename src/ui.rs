@@ -1,5 +1,6 @@
 mod explore;
 mod text_entry;
+mod streaming;
 mod input_activity;
 mod review;
 use crate::{
@@ -104,6 +105,7 @@ struct Dashboard {
     calendar_open: bool,
     calendar_month: NaiveDate,
     section: explore::Section,
+    stream_settings: Option<streaming::Draft>,
     focus: FocusHandle,
     editing: Option<explore::Field>,
     text_selection: std::ops::Range<usize>,
@@ -246,6 +248,7 @@ impl Dashboard {
             calendar_open: false,
             calendar_month: today(),
             section: if initial_setup { explore::Section::Games } else { explore::Section::General },
+            stream_settings: None,
             focus,
             editing: None,
             text_selection: 0..0,
@@ -1812,6 +1815,7 @@ impl Dashboard {
             explore::Section::General => return body.child(preferences).child(self.review_setting(cx)),
             explore::Section::Input => return body.child(self.input_settings(cx)),
             explore::Section::Diagnostics => return body.child(self.diagnostics(cx)),
+            explore::Section::Streaming => return body.child(self.streaming_settings(cx)),
             explore::Section::Games => {}
         }
         if self.initial_setup {
@@ -2236,10 +2240,8 @@ impl Dashboard {
                             false,
                         )
                         .on_click(cx.listener(|state, _, _, cx| {
-                            if let Err(e) = crate::sdvx_stream::edit_settings() {
-                                state.ui_error = Some(format!("{e:#}"));
-                                cx.notify();
-                            }
+                            state.open_streaming();
+                            cx.notify();
                         })),
                     );
             }
