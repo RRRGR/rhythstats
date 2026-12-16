@@ -1,0 +1,273 @@
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Section { General, Games, Input, Diagnostics }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Field { History, Sdvx, From, To, Review, Page }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Sort { Recent, Score, Level, Title, Vf }
+
+fn parse_date(value: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(value.trim(), "%Y-%m-%d").ok()
+}
+
+fn date_matches(at: Option<i64>, from: Option<NaiveDate>, to: Option<NaiveDate>) -> bool {
+    if from.is_none() && to.is_none() { return true; }
+    at.and_then(japan_time).is_some_and(|time| {
+        let day = time.date_naive();
+        from.is_none_or(|start| day >= start) && to.is_none_or(|end| day <= end)
+    })
+}
+
+impl Dashboard {
+    pub(super) fn switch_tab(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.page = 0;
+        self.editing = None;
+    }
+
+    pub(super) fn open_today_review(&mut self) {
+        self.switch_tab(Tab::Review);
+        self.date = today();
+        self.review_session = None;
+        self.filter = Filter::All;
+        self.review_pending = false;
+    }
+
+    pub(super) fn request_refresh(&mut self) {
+        if self.loading { return; }
+        if self.commands.send(Command::Refresh).is_ok() {
+            self.loading = true;
+        } else {
+            self.ui_error = Some(self.t("監視処理が停止しています。再起動してください。").into());
+        }
+    }
+
+    fn value(&self, field: Field) -> &str {
+        match field {
+            Field::History => &self.history_query,
+            Field::Sdvx => &self.sdvx_query,
+            Field::From => &self.from_date,
+            Field::To => &self.to_date,
+            Field::Review => &self.review_date_input,
+            Field::Page => &self.page_input,
+        }
+    }
+
+    fn value_mut(&mut self, field: Field) -> &mut String {
+        match field {
+            Field::History => &mut self.history_query,
+            Field::Sdvx => &mut self.sdvx_query,
+            Field::From => &mut self.from_date,
+            Field::To => &mut self.to_date,
+            Field::Review => &mut self.review_date_input,
+            Field::Page => &mut self.page_input,
+        }
+    }
+
+    fn field(&self, field: Field, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
+        let value = self.value(field);
+        let active = self.editing == Some(field);
+        let text = if value.is_empty() { self.t(label).to_owned() } else { value.to_owned() };
+        button("explore-field", field as usize, format!("{text}{}", if active { " ▏" } else { "" }), active)
+            .on_click(cx.listener(move |state, _, window, cx| {
+                state.editing = Some(field);
+                state.focus.focus(window);
+                cx.notify();
+            }))
+    }
+
+    pub(super) fn handle_shortcut(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let shortcut = key.modifiers.secondary();
+        if shortcut {
+            let tab = match key.key.as_str() {
+                "1" => Some(Tab::Review), "2" => Some(Tab::History), "3" => Some(Tab::Stats),
+                "4" => Some(Tab::Sdvx), "5" | "," => Some(Tab::Settings), _ => None,
+            };
+            if let Some(tab) = tab {
+                self.switch_tab(tab);
+                cx.notify();
+                return;
+            }
+            if key.key == "f" {
+                if self.tab != Tab::Sdvx { self.switch_tab(Tab::History); }
+                self.editing = Some(if self.tab == Tab::Sdvx { Field::Sdvx } else { Field::History });
+                self.focus.focus(window);
+                cx.notify();
+                return;
+            }
+        }
+        if key.key == "f5" {
+            self.request_refresh();
+            cx.notify();
+            return;
+        }
+        let Some(field) = self.editing else { return };
+        match key.key.as_str() {
+            "escape" => self.editing = None,
+            "enter" => {
+                match field {
+                    Field::Review => {
+                        if let Some(date) = parse_date(&self.review_date_input).filter(|date| *date <= today()) {
+                            self.select_review_date(date, cx);
+                        } else {
+                            self.feedback = Some(self.t("日付を確認してください。").into());
+                        }
+                    }
+                    Field::Page => if let Ok(page) = self.page_input.trim().parse::<usize>() {
+                        self.page = page.saturating_sub(1);
+                    },
+                    _ => self.page = 0,
+                }
+                self.editing = None;
+            }
+            "backspace" => { self.value_mut(field).pop(); if field != Field::Page { self.page = 0; } }
+            "a" if shortcut => { self.value_mut(field).clear(); self.page = 0; }
+            "v" if shortcut => {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    let value = self.value_mut(field);
+                    value.push_str(&text.chars().filter(|c| !c.is_control()).take(256).collect::<String>());
+                    *value = value.chars().take(256).collect();
+                    if field != Field::Page { self.page = 0; }
+                }
+            }
+            _ if !shortcut && !key.modifiers.control && !key.modifiers.platform => {
+                if let Some(text) = &key.key_char {
+                    let value = self.value_mut(field);
+                    value.push_str(&text.chars().filter(|c| !c.is_control()).collect::<String>());
+                    *value = value.chars().take(256).collect();
+                    if field != Field::Page { self.page = 0; }
+                }
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    pub(super) fn history_matches(&self, play: &Play) -> bool {
+        let query = self.history_query.trim().to_lowercase();
+        let matches = query.is_empty() || [&play.title, &play.artist, &play.mode, &play.level, &play.variant]
+            .iter().any(|value| value.to_lowercase().contains(&query))
+            || play.lamp.as_ref().is_some_and(|lamp| lamp.name.to_lowercase().contains(&query));
+        matches && date_matches(play.at, parse_date(&self.from_date), parse_date(&self.to_date))
+    }
+
+    fn sort_controls(&self, sdvx: bool, cx: &mut Context<Self>) -> Div {
+        let sort = if sdvx { self.sdvx_sort } else { self.history_sort };
+        row().flex_wrap().gap_2().children([
+            (Sort::Recent, "日時順"), (Sort::Score, "スコア順"),
+            (Sort::Level, "難易度順"), (Sort::Title, "曲名順"), (Sort::Vf, "VOLFORCE")
+        ].into_iter().filter(|(sort, _)| sdvx || *sort != Sort::Vf).enumerate().map(|(index, (value, label))| {
+            button("explore-sort", index, self.t(label), sort == value).on_click(cx.listener(move |state, _, _, cx| {
+                if sdvx { state.sdvx_sort = value; } else { state.history_sort = value; }
+                state.page = 0;
+                cx.notify();
+            }))
+        }))
+    }
+
+    pub(super) fn history_controls(&self, cx: &mut Context<Self>) -> Div {
+        let invalid = (!self.from_date.is_empty() && parse_date(&self.from_date).is_none())
+            || (!self.to_date.is_empty() && parse_date(&self.to_date).is_none())
+            || parse_date(&self.from_date).zip(parse_date(&self.to_date)).is_some_and(|(a,b)| a>b);
+        column().gap_2()
+            .child(row().flex_wrap().gap_2()
+                .child(self.field(Field::History, "曲名・アーティスト検索", cx))
+                .child(self.field(Field::From, "開始日 YYYY-MM-DD", cx))
+                .child(self.field(Field::To, "終了日 YYYY-MM-DD", cx))
+                .child(button("clear-explore", 0, self.t("クリア"), false).on_click(cx.listener(|state, _, _, cx| {
+                    state.history_query.clear(); state.from_date.clear(); state.to_date.clear(); state.history_best_only = false; state.editing = None; state.page = 0; cx.notify();
+                }))))
+            .when(invalid, |body| body.child(muted(self.t("日付を確認してください。"))))
+            .child(self.sort_controls(false, cx))
+            .child(row().flex_wrap().gap_2()
+                .child(button("pb-only", 0, self.t("自己ベスト更新のみ"), self.history_best_only).on_click(cx.listener(|state, _, _, cx| { state.history_best_only = !state.history_best_only; state.page = 0; cx.notify(); })))
+                .child(button("compact", 0, self.t("コンパクト表示"), self.compact_history || self.narrow_window).on_click(cx.listener(|state, _, _, cx| { state.compact_history = !state.compact_history; cx.notify(); })))
+                .child(self.field(Field::Page, "ページ番号", cx)))
+            .when(self.editing.is_some(), |body| body.child(muted(self.t("入力して Enter で確定"))))
+    }
+
+    pub(super) fn sdvx_controls(&self, cx: &mut Context<Self>) -> Div {
+        column().gap_2()
+            .child(row().flex_wrap().gap_2()
+                .child(self.field(Field::Sdvx, "曲名・アーティスト検索", cx))
+                .child(self.field(Field::Page, "ページ番号", cx)))
+            .child(self.sort_controls(true, cx))
+    }
+
+    pub(super) fn review_date_controls(&self, cx: &mut Context<Self>) -> Div {
+        row().flex_wrap().gap_2().child(self.field(Field::Review, "日付 YYYY-MM-DD", cx))
+    }
+
+    pub(super) fn activity_overview(&self, cx: &mut Context<Self>) -> Div {
+        let end = self.date;
+        let start = end.checked_sub_days(chrono::Days::new(u64::from(self.activity_days - 1))).unwrap_or(end);
+        let mut counts = std::collections::BTreeMap::<NaiveDate, usize>::new();
+        for play in self.data.plays.iter().filter(|p| p.kind == Kind::Attempt && self.filter.matches(p.source)) {
+            if let Some(day) = play.at.and_then(japan_time).map(|time| time.date_naive()).filter(|day| *day >= start && *day <= end) {
+                *counts.entry(day).or_default() += 1;
+            }
+        }
+        let total = counts.values().sum::<usize>();
+        let peak = counts.values().copied().max().unwrap_or(1);
+        panel().p_3().gap_2()
+            .child(row().flex_wrap().gap_2().child(div().child(self.t("アクティビティ")))
+                .children([7u32,30,365].into_iter().enumerate().map(|(i, days)| {
+                    button("activity-days", i, self.config.language.format("直近 {count} 日", &[("count", &days.to_string())]), self.activity_days == days)
+                        .on_click(cx.listener(move |state, _, _, cx| { state.activity_days = days; cx.notify(); }))
+                })))
+            .child(div().text_size(px(24.)).child(self.config.language.format("{count} 件", &[("count", &total.to_string())])))
+            .child(muted(self.t("日次プレー数")))
+            .child(row().flex_wrap().gap_1().children((0..self.activity_days).filter_map(|i| start.checked_add_days(chrono::Days::new(u64::from(i)))).map(|day| {
+                let n = counts.get(&day).copied().unwrap_or(0);
+                div().w(px(if self.activity_days == 365 { 10. } else { 22. })).h(px(22.))
+                    .rounded_sm().bg(if n == 0 { LINE.color() } else if n * 2 >= peak { ACCENT.color() } else { ACTIVE.color() })
+            })))
+    }
+
+    pub(super) fn settings_navigation(&self, cx: &mut Context<Self>) -> Div {
+        column().gap_2().child(row().flex_wrap().gap_2().children([
+            (Section::General, "一般"), (Section::Games, "ゲーム管理"),
+            (Section::Input, "入力計測・配信"), (Section::Diagnostics, "システム診断")
+        ].into_iter().enumerate().map(|(i,(section,label))| {
+            button("settings-section", i, self.t(label), self.section == section).on_click(cx.listener(move |state,_,_,cx| { state.section = section; cx.notify(); }))
+        }))).when(self.initial_setup, |body| body.child(button("finish-setup", 0, self.t("完了"), false).on_click(cx.listener(|state,_,_,cx| {
+            state.initial_setup = false; state.open_today_review(); cx.notify();
+        }))))
+    }
+
+    pub(super) fn review_setting(&self, cx: &mut Context<Self>) -> Div {
+        panel().p_3().child(button("auto-review", 0, self.t("ゲーム終了時に自動で振り返りを開く"), self.config.auto_review)
+            .on_click(cx.listener(|state,_,_,cx| { state.config.auto_review = !state.config.auto_review; state.save_settings(); cx.notify(); })))
+    }
+
+    pub(super) fn diagnostics(&self, cx: &mut Context<Self>) -> Div {
+        column().gap_2().child(div().child(self.t("接続状態")))
+            .children(Source::ALL.into_iter().map(|source| {
+                let field = if source == Source::Sdvx && self.config.sdvx_mode == SdvxMode::Capture { PathField::SdvxExe } else { PathField::Game(source) };
+                let path = field.path(&self.config);
+                let status = self.data.status.get(&source);
+                let label = if path.as_os_str().is_empty() { self.t("未設定") } else if self.loading { self.t("読み込み中") } else if self.data.running.contains(&source) { self.t("プレーを検出中") } else { self.t("ゲームを監視中") };
+                panel().p_3().gap_1().child(div().child(source.label())).child(muted(label))
+                    .when_some(status.and_then(|status| status.error.as_ref()), |body, error| body.child(div().text_color(ERROR.color()).child(self.config.language.notice(error).into_owned())))
+                    .children(status.into_iter().flat_map(|status| status.notices.iter()).map(|notice| muted(self.config.language.notice(notice).into_owned())))
+            }))
+            .child(button("diagnostics-refresh", 0, self.t("再読み込み"), false).on_click(cx.listener(|state,_,_,cx| { state.request_refresh(); cx.notify(); })))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn inclusive_jst_dates_and_unknown_time() {
+        let day = parse_date("2026-12-16").unwrap();
+        let start = crate::model::japan_day_start(day).unwrap();
+        assert!(date_matches(Some(start), Some(day), Some(day)));
+        assert!(!date_matches(Some(start - 1), Some(day), Some(day)));
+        assert!(!date_matches(None, Some(day), None));
+        assert!(date_matches(None, None, None));
+        assert!(parse_date("2026-02-30").is_none());
+    }
+}

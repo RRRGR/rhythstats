@@ -1,3 +1,4 @@
+mod explore;
 mod input_activity;
 mod review;
 use crate::{
@@ -15,7 +16,7 @@ use crate::{
 use chrono::NaiveDate;
 use gpui::{
     canvas, div, point, prelude::*, px, relative, rgb, size, Animation, AnimationExt, App,
-    Application, Bounds, Context, Div, PathBuilder, PathPromptOptions, Stateful, TitlebarOptions,
+    Application, Bounds, Context, Div, FocusHandle, PathBuilder, PathPromptOptions, Stateful, TitlebarOptions,
     Window, WindowBounds, WindowOptions,
 };
 use std::{
@@ -98,6 +99,23 @@ struct Dashboard {
     last_input_display: Option<(u64, Option<String>, Option<String>, NaiveDate)>,
     tab: Tab,
     initial_setup: bool,
+    section: explore::Section,
+    focus: FocusHandle,
+    editing: Option<explore::Field>,
+    history_query: String,
+    sdvx_query: String,
+    from_date: String,
+    to_date: String,
+    review_date_input: String,
+    page_input: String,
+    history_sort: explore::Sort,
+    sdvx_sort: explore::Sort,
+    history_best_only: bool,
+    compact_history: bool,
+    narrow_window: bool,
+    activity_days: u32,
+    review_pending: bool,
+    feedback: Option<String>,
     date: NaiveDate,
     review_session: Option<(i64, i64)>,
     filter: Filter,
@@ -150,7 +168,9 @@ impl Drop for Dashboard {
 }
 
 impl Dashboard {
-    fn new(window: &Window, cx: &mut Context<Self>) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        focus.focus(window);
         let (mut config, first_run) = worker::load_config();
         if config.oraja_mode == OrajaMode::Bmz {
             if let Some(name) = crate::sources::bms::active_bmz_profile(&config.bmz) {
@@ -208,6 +228,23 @@ impl Dashboard {
                 Tab::Review
             },
             initial_setup,
+            section: if initial_setup { explore::Section::Games } else { explore::Section::General },
+            focus,
+            editing: None,
+            history_query: String::new(),
+            sdvx_query: String::new(),
+            from_date: String::new(),
+            to_date: String::new(),
+            review_date_input: String::new(),
+            page_input: String::new(),
+            history_sort: explore::Sort::Recent,
+            sdvx_sort: explore::Sort::Vf,
+            history_best_only: false,
+            compact_history: false,
+            narrow_window: false,
+            activity_days: 7,
+            review_pending: false,
+            feedback: None,
             date: today(),
             review_session: None,
             filter: Filter::All,
@@ -296,12 +333,12 @@ impl Dashboard {
             received = true;
         }
         if review {
-            self.tab = Tab::Review;
-            self.date = today();
-            self.review_session = None;
-            self.filter = Filter::All;
-            self.page = 0;
-            window.activate_window();
+            if self.config.auto_review && !self.initial_setup && self.editing.is_none() && self.tab != Tab::Settings {
+                self.open_today_review();
+                window.activate_window();
+            } else {
+                self.review_pending = true;
+            }
         }
         self.publish_input_totals();
         if self.tab == Tab::Settings
@@ -324,7 +361,7 @@ impl Dashboard {
 
     fn sidebar(&self, cx: &mut Context<Self>) -> Div {
         let mut side = column()
-            .w(px(184.))
+            .w(px(if self.narrow_window { 148. } else { 184. }))
             .flex_shrink_0()
             .h_full()
             .bg(SIDEBAR.color())
@@ -356,14 +393,22 @@ impl Dashboard {
                 button("nav", index, self.t(tab.title()), tab == self.tab)
                     .w_full()
                     .on_click(cx.listener(move |state, _, _, cx| {
-                        state.tab = tab;
-                        state.page = 0;
+                        state.switch_tab(tab);
                         if tab == Tab::Settings {
                             state.auto_start = startup::enabled().ok();
                         }
                         cx.notify();
                     })),
             );
+        }
+        let issues = self.data.status.values().filter(|status| status.error.is_some()).count();
+        if issues > 0 {
+            side = side.child(button("issues", 0, self.config.language.format("要確認 {count} 件", &[("count", &issues.to_string())]), false)
+                .on_click(cx.listener(|state, _, _, cx| {
+                    state.switch_tab(Tab::Settings);
+                    state.section = explore::Section::Diagnostics;
+                    cx.notify();
+                })));
         }
         let status = if self.loading {
             "読み込み中"
@@ -386,7 +431,7 @@ impl Dashboard {
         side.child(div().flex_1()).child(status).child(
             button("refresh", 0, self.t("再読み込み"), false).on_click(cx.listener(
                 |state, _, _, cx| {
-                    state.loading = state.commands.send(Command::Refresh).is_ok();
+                    state.request_refresh();
                     cx.notify();
                 },
             )),
@@ -535,20 +580,31 @@ impl Dashboard {
         }
         self.committed.clone_from(&self.config);
         self.ui_error = None;
-        let _ = self
-            .commands
-            .send(Command::Configure(Box::new(self.config.clone())));
+        if self.commands.send(Command::Configure(Box::new(self.config.clone()))).is_err() {
+            self.ui_error = Some(self.t("監視処理が停止しています。再起動してください。").into());
+        } else {
+            self.feedback = Some(self.t("設定を保存しました。").into());
+        }
         true
     }
 
     fn sdvx_scores(&self, cx: &mut Context<Self>) -> Div {
         let ranking = sdvx_reports::ranking(&self.data.plays);
         let total = crate::sdvx_reports::total_vf(&ranking) as f64 / 1000.0;
-        let bests = if self.sdvx_vf_only {
+        let mut bests = if self.sdvx_vf_only {
             ranking
         } else {
             sdvx_reports::bests(&self.data.plays)
         };
+        let query = self.sdvx_query.trim().to_lowercase();
+        bests.retain(|best| query.is_empty() || best.title.to_lowercase().contains(&query) || best.difficulty.to_lowercase().contains(&query));
+        match self.sdvx_sort {
+            explore::Sort::Vf => bests.sort_by(|a, b| b.vf.cmp(&a.vf)),
+            explore::Sort::Score => bests.sort_by(|a, b| b.score.cmp(&a.score)),
+            explore::Sort::Level => bests.sort_by(|a, b| b.level.cmp(&a.level)),
+            explore::Sort::Recent => bests.sort_by(|a, b| b.last_played.cmp(&a.last_played)),
+            explore::Sort::Title => bests.sort_by_cached_key(|best| best.title.to_lowercase()),
+        }
         let pages = bests.len().div_ceil(PAGE_SIZE).max(1);
         let page = self.page.min(pages - 1);
         let mut body = column()
@@ -581,10 +637,13 @@ impl Dashboard {
                                 if let Ok(Ok(Some(paths))) = prompt.await {
                                     if let Some(path) = paths.into_iter().next() {
                                         let _ = this.update_in(cx, |state, _, cx| {
-                                            state.ui_error =
-                                                sdvx_reports::export(&path, &state.data.plays)
-                                                    .err()
-                                                    .map(|e| format!("CSV: {e:#}"));
+                                            match sdvx_reports::export(&path, &state.data.plays) {
+                                                Ok(()) => {
+                                                    state.ui_error = None;
+                                                    state.feedback = Some(state.t("CSV を保存しました。").into());
+                                                }
+                                                Err(e) => state.ui_error = Some(format!("CSV: {e:#}")),
+                                            }
                                             cx.notify();
                                         });
                                     }
@@ -594,7 +653,12 @@ impl Dashboard {
                         }),
                     )),
             )
-            .child(muted(self.t("対象譜面の上位 50 件を合計します。")));
+            .child(muted(self.t("対象譜面の上位 50 件を合計します。")))
+            .child(self.sdvx_controls(cx))
+            .child(muted(self.config.language.format("{count} 件", &[("count", &bests.len().to_string())])));
+        if bests.is_empty() {
+            body = body.child(panel().p_4().child(muted(self.t("該当するプレー・記録更新はありません。"))));
+        }
         for best in bests.iter().skip(page * PAGE_SIZE).take(PAGE_SIZE) {
             body = body.child(
                 panel().p_3().child(
@@ -637,7 +701,7 @@ impl Dashboard {
             return;
         }
         let copy = data.copy;
-        self.image_status = None;
+        self.image_status = Some(self.t("画像を作成中…").into());
         self.image_busy = true;
         self.image_copy = copy;
         let sender = self.image_sender.clone();
@@ -677,6 +741,7 @@ impl Dashboard {
                 result => {
                     let _ = this.update_in(cx, |state, _, cx| {
                         state.image_busy = false;
+                        state.image_status = None;
                         if let Ok(Err(error)) = result {
                             state.image_status = Some(state.config.language.format(
                                 "画像を作成できませんでした: {error}",
@@ -697,15 +762,22 @@ impl Dashboard {
             .iter()
             .filter(|play| self.bmz_history.matches(self.filter, play))
             .collect::<Vec<_>>();
-        let rows = self
-            .data
-            .plays
-            .iter()
-            .filter(|play| {
-                self.bmz_history.matches(self.filter, play)
-                    && (!self.only_attempts || play.kind == Kind::Attempt)
-            })
-            .collect::<Vec<_>>();
+        let mut rows = eligible.iter().copied().filter(|play| {
+            (!self.only_attempts || play.kind == Kind::Attempt)
+                && self.history_matches(play)
+        }).collect::<Vec<_>>();
+        if self.history_best_only {
+            let dates = rows.iter().filter_map(|play| play.at.and_then(japan_time).map(|at| at.date_naive())).collect::<BTreeSet<_>>();
+            let changes = updates_for_range(&eligible, &ReviewRange::Dates(dates), self.config.review_include_first);
+            let ids = changes.iter().map(|update| (update.play.source, update.play.id.as_str())).collect::<HashSet<_>>();
+            rows.retain(|play| ids.contains(&(play.source, play.id.as_str())));
+        }
+        match self.history_sort {
+            explore::Sort::Score => rows.sort_by(|a,b| b.metric().unwrap_or(f64::NEG_INFINITY).total_cmp(&a.metric().unwrap_or(f64::NEG_INFINITY))),
+            explore::Sort::Level => rows.sort_by(|a,b| b.level.parse::<f64>().unwrap_or(0.).total_cmp(&a.level.parse::<f64>().unwrap_or(0.))),
+            explore::Sort::Title => rows.sort_by_cached_key(|play| play.title.to_lowercase()),
+            _ => rows.sort_by(|a,b| b.at.cmp(&a.at)),
+        }
         let pages = rows.len().div_ceil(PAGE_SIZE);
         let page = self.page.min(pages.saturating_sub(1));
         let dates = rows
@@ -722,6 +794,7 @@ impl Dashboard {
         column()
             .gap_4()
             .child(self.filters(false, cx))
+            .child(self.history_controls(cx))
             .when(self.filter == Filter::Game(Source::Bmz), |body| {
                 body.child(self.bmz_filters(false, cx))
             })
@@ -800,6 +873,23 @@ impl Dashboard {
             selected_tables.insert(self.config.history_table.clone());
         }
         let levels = history_levels(visible, &self.data.charts, &selected_tables);
+        if self.compact_history || self.narrow_window {
+            return column().gap_2()
+                .when(!grouped, |body| body.child(pagination(page, pages, false, self.config.language, cx)))
+                .children(visible.iter().map(|play| {
+                    let update = updates.and_then(|items| items.iter().find(|item| std::ptr::eq(item.play, *play)));
+                    let cells = play_cells(play, update, self.config.language);
+                    let at = play.at.and_then(japan_time).map_or_else(|| "—".into(), |time| time.format("%Y/%m/%d %H:%M JST").to_string());
+                    panel().p_3().gap_2()
+                        .child(muted(format!("{at} · {} · {} · {}", play.source.label(), play.mode, play.level)))
+                        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(chart_title(play, self.config.language)))
+                        .child(muted(format!("{} · {} · {}", play.artist, self.t(play.kind.label()), play.options)))
+                        .child(row().flex_wrap().gap_3().children(cells.into_iter().zip(["スコア", "クリア", "ミス数"]).map(|((value, change), label)| {
+                            column().child(muted(self.t(label))).child(div().child(value)).when_some(change, |cell, change| cell.child(muted(change)))
+                        })))
+                }))
+                .when(!grouped, |body| body.child(pagination(page, pages, false, self.config.language, cx)));
+        }
         column()
             .gap_3()
             .when(!grouped, |body| {
@@ -1667,13 +1757,13 @@ impl Dashboard {
                         ),
                 ),
         );
-        let preferences = preferences.child(self.input_settings(cx));
-        let (before_games, after_games) = if self.initial_setup {
-            (None, Some(preferences))
-        } else {
-            (Some(preferences), None)
-        };
-        let mut body = column().gap_4().children(before_games);
+        let mut body = column().gap_4().child(self.settings_navigation(cx));
+        match self.section {
+            explore::Section::General => return body.child(preferences).child(self.review_setting(cx)),
+            explore::Section::Input => return body.child(self.input_settings(cx)),
+            explore::Section::Diagnostics => return body.child(self.diagnostics(cx)),
+            explore::Section::Games => {}
+        }
         if self.initial_setup {
             body = body.child(panel().p_4().child(muted(self.t(
                 "使いたいゲームのフォルダーやファイルを選択してください。設定は自動保存されます。",
@@ -2103,6 +2193,14 @@ impl Dashboard {
                         })),
                     );
             }
+            if source == Source::Etterna {
+                item = item.child(button("etterna-time", 0, self.t("Etterna の日時をローカル時刻として読む"), self.config.etterna_local_time)
+                    .on_click(cx.listener(|state, _, _, cx| {
+                        state.config.etterna_local_time = !state.config.etterna_local_time;
+                        state.save_settings();
+                        cx.notify();
+                    })));
+            }
             if let Some(status) = self.data.status.get(&source) {
                 item = item.child(muted(active_language.format(
                     "取り込み済み  {plays} 件 / 譜面情報  {charts} 件",
@@ -2127,12 +2225,13 @@ impl Dashboard {
             }
             body = body.child(item);
         }
-        body.children(after_games)
+        body
     }
 }
 
 impl Render for Dashboard {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.narrow_window = window.viewport_size().width < px(1340.);
         LIGHT_THEME.set(self.config.light_theme);
         let description = match self.tab {
             Tab::Review => "ゲームを閉じると、日本時間の当日分を更新します。",
@@ -2160,6 +2259,25 @@ impl Render for Dashboard {
                     .child(self.config.language.notice(error).into_owned()),
             );
         }
+        if self.review_pending {
+            content = content.child(panel().p_3().child(row().flex_wrap().gap_2()
+                .child(div().flex_1().child(self.t("新しい振り返りがあります。")))
+                .child(button("open-review", 0, self.t("日次振り返り"), false).on_click(cx.listener(|state, _, _, cx| {
+                    state.open_today_review();
+                    cx.notify();
+                })))
+                .child(button("dismiss-review", 0, self.t("閉じる"), false).on_click(cx.listener(|state, _, _, cx| {
+                    state.review_pending = false;
+                    cx.notify();
+                })))));
+        }
+        if let Some(message) = &self.feedback {
+            content = content.child(panel().p_3().child(row().gap_2().child(div().flex_1().child(message.clone()))
+                .child(button("dismiss-feedback", 0, self.t("閉じる"), false).on_click(cx.listener(|state, _, _, cx| {
+                    state.feedback = None;
+                    cx.notify();
+                })))));
+        }
         content = content.child(match self.tab {
             Tab::Review => self.review(cx),
             Tab::History => self.history(cx),
@@ -2168,6 +2286,8 @@ impl Render for Dashboard {
             Tab::Settings => self.settings(cx),
         });
         div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|state, event, window, cx| state.handle_shortcut(event, window, cx)))
             .flex()
             .size_full()
             .bg(BG.color())
@@ -2543,7 +2663,15 @@ fn pagination(
             }),
         ));
     }
+    controls = controls.child(button(id, 2, language.text("先頭"), false).on_click(cx.listener(move |state, _, _, cx| {
+        if charts { state.chart_page = 0; } else { state.page = 0; }
+        cx.notify();
+    })));
     controls = controls.child(muted(page_label(language, page, pages)));
+    controls = controls.child(button(id, 3, language.text("末尾"), false).on_click(cx.listener(move |state, _, _, cx| {
+        if charts { state.chart_page = pages - 1; } else { state.page = pages - 1; }
+        cx.notify();
+    })));
     if page + 1 < pages {
         controls = controls.child(button(id, 1, language.text("次のページ"), false).on_click(
             cx.listener(move |state, _, _, cx| {

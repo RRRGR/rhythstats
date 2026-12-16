@@ -218,10 +218,10 @@ impl Dashboard {
                                     false,
                                 )
                                 .on_click(cx.listener(
-                                    move |_, _, _, cx| {
-                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                            url.clone(),
-                                        ))
+                                    move |state, _, _, cx| {
+                                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(url.clone()));
+                                        state.feedback = Some(state.t("URL をコピーしました。").into());
+                                        cx.notify();
                                     },
                                 ))
                             }),
