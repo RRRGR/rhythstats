@@ -1,4 +1,5 @@
 mod explore;
+mod text_entry;
 mod input_activity;
 mod review;
 use crate::{
@@ -105,6 +106,8 @@ struct Dashboard {
     section: explore::Section,
     focus: FocusHandle,
     editing: Option<explore::Field>,
+    text_selection: std::ops::Range<usize>,
+    text_marked: Option<std::ops::Range<usize>>,
     history_query: String,
     history_mode: String,
     history_level: String,
@@ -245,6 +248,8 @@ impl Dashboard {
             section: if initial_setup { explore::Section::Games } else { explore::Section::General },
             focus,
             editing: None,
+            text_selection: 0..0,
+            text_marked: None,
             history_query: String::new(),
             history_mode: String::new(),
             history_level: String::new(),

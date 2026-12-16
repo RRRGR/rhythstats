@@ -29,6 +29,7 @@ impl Dashboard {
         self.tab = tab;
         self.page = 0;
         self.editing = None;
+        self.text_marked = None;
     }
 
     pub(super) fn open_today_review(&mut self) {
@@ -49,7 +50,7 @@ impl Dashboard {
         }
     }
 
-    fn value(&self, field: Field) -> &str {
+    pub(super) fn value(&self, field: Field) -> &str {
         match field {
             Field::History => &self.history_query,
             Field::Sdvx => &self.sdvx_query,
@@ -63,7 +64,7 @@ impl Dashboard {
         }
     }
 
-    fn value_mut(&mut self, field: Field) -> &mut String {
+    pub(super) fn value_mut(&mut self, field: Field) -> &mut String {
         match field {
             Field::History => &mut self.history_query,
             Field::Sdvx => &mut self.sdvx_query,
@@ -81,12 +82,25 @@ impl Dashboard {
         let value = self.value(field);
         let active = self.editing == Some(field);
         let text = if value.is_empty() { self.t(label).to_owned() } else { value.to_owned() };
-        button("explore-field", field as usize, format!("{text}{}", if active { " ▏" } else { "" }), active)
+        let mut entry = div().id(("explore-field", field as usize)).cursor_pointer()
+            .border_1().border_color(if active { ACCENT.color() } else { LINE.color() })
+            .rounded_md().px_3().py_2().max_w(px(420.))
+            .child(muted(self.t(label)))
+            .child(row().gap_1().child(div().truncate().child(if active {
+                self.entry_display(field)
+            } else { text })))
             .on_click(cx.listener(move |state, _, window, cx| {
-                state.editing = Some(field);
-                state.focus.focus(window);
+                state.begin_entry(field, window);
                 cx.notify();
-            }))
+            }));
+        if active {
+            let entity = cx.entity();
+            let focus = self.focus.clone();
+            entry = entry.child(canvas(|_, _, _| (), move |bounds, _, window, cx| {
+                window.handle_input(&focus, gpui::ElementInputHandler::new(bounds, entity), cx);
+            }).w_full().h(px(1.)));
+        }
+        entry
     }
 
     pub(super) fn handle_shortcut(&mut self, event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -104,8 +118,7 @@ impl Dashboard {
             }
             if key.key == "f" {
                 if self.tab != Tab::Sdvx { self.switch_tab(Tab::History); }
-                self.editing = Some(if self.tab == Tab::Sdvx { Field::Sdvx } else { Field::History });
-                self.focus.focus(window);
+                self.begin_entry(if self.tab == Tab::Sdvx { Field::Sdvx } else { Field::History }, window);
                 cx.notify();
                 return;
             }
@@ -115,9 +128,33 @@ impl Dashboard {
             cx.notify();
             return;
         }
+        if key.key == "tab" && !shortcut {
+            let fields: &[Field] = match self.tab {
+                Tab::History => &[Field::History, Field::From, Field::To, Field::Mode, Field::Level, Field::Lamp, Field::Page],
+                Tab::Sdvx => &[Field::Sdvx, Field::Page],
+                Tab::Review => &[Field::Review],
+                _ => &[],
+            };
+            if !fields.is_empty() {
+                let index = self.editing.and_then(|field| fields.iter().position(|f| *f == field));
+                let next = match (index, key.modifiers.shift) {
+                    (Some(i), false) => (i + 1) % fields.len(),
+                    (Some(i), true) => (i + fields.len() - 1) % fields.len(),
+                    (None, true) => fields.len() - 1,
+                    (None, false) => 0,
+                };
+                self.begin_entry(fields[next], window);
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
         let Some(field) = self.editing else { return };
+        if self.text_marked.is_some() && matches!(key.key.as_str(), "enter" | "escape" | "backspace" | "delete" | "left" | "right" | "up" | "down") {
+            return; // let the platform IME handle composition
+        }
         match key.key.as_str() {
-            "escape" => self.editing = None,
+            "escape" => { self.editing = None; self.text_marked = None; },
             "enter" => {
                 match field {
                     Field::Review => {
@@ -134,26 +171,23 @@ impl Dashboard {
                 }
                 self.editing = None;
             }
-            "backspace" => { self.value_mut(field).pop(); if field != Field::Page { self.page = 0; } }
-            "a" if shortcut => { self.value_mut(field).clear(); self.page = 0; }
+            "backspace" => self.delete_entry(false, cx),
+            "delete" => self.delete_entry(true, cx),
+            "left" | "right" | "home" | "end" => self.move_entry(key.key.as_str(), key.modifiers.shift),
+            "a" if shortcut => { self.text_selection = 0..self.value(field).len(); }
+            "c" | "x" if shortcut => {
+                let selected = self.selected_entry().to_owned();
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(selected));
+                if key.key == "x" { self.replace_entry(None, "", false, None, cx); }
+            }
             "v" if shortcut => {
                 if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    let value = self.value_mut(field);
-                    value.push_str(&text.chars().filter(|c| !c.is_control()).take(256).collect::<String>());
-                    *value = value.chars().take(256).collect();
-                    if field != Field::Page { self.page = 0; }
+                    self.replace_entry(None, &text, false, None, cx);
                 }
             }
-            _ if !shortcut && !key.modifiers.control && !key.modifiers.platform => {
-                if let Some(text) = &key.key_char {
-                    let value = self.value_mut(field);
-                    value.push_str(&text.chars().filter(|c| !c.is_control()).collect::<String>());
-                    *value = value.chars().take(256).collect();
-                    if field != Field::Page { self.page = 0; }
-                }
-            }
-            _ => return,
+            _ => return, // printable text arrives via EntityInputHandler, not raw key events
         }
+        cx.stop_propagation();
         cx.notify();
     }
 
